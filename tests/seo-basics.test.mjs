@@ -114,3 +114,20 @@ test("the shop's own url passes, and so do other objects' urls and a block print
   });
   assert.equal(r.status, 0, r.out);
 });
+
+test("a commented-out block and an elsif for the homepage pass; an if that lets other pages in still fails", () => {
+  const bad = ld(`{ "@type": "Organization", "url": {{ shop.url | append: page.url | json }} }`);
+  const quiet = guard({
+    "sections/header.liquid": HEADER,
+    "snippets/old.liquid": "{% comment %}\n" + bad + "{% endcomment %}\n",
+    "snippets/elsif.liquid": "{% if request.page_type == 'product' %}<p>x</p>{% elsif template.name == 'index' %}\n" + bad + "{% endif %}\n",
+  });
+  assert.equal(quiet.status, 0, quiet.out);
+
+  const either = guard({ "sections/header.liquid": HEADER, "snippets/either.liquid": "{% if template == 'index' or template == 'page' %}\n" + bad + "{% endif %}\n" });
+  assert.equal(either.status, 1, either.out);
+  assert.match(either.out, /snippets\/either\.liquid: Organization url/);
+
+  const notHome = guard({ "sections/header.liquid": HEADER, "snippets/else.liquid": "{% if template.name == 'index' %}<p>x</p>{% elsif settings.org %}\n" + bad + "{% endif %}\n" });
+  assert.equal(notHome.status, 1, notHome.out);
+});

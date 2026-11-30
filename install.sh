@@ -25,7 +25,7 @@ add_lines() {
 ensure_lines() {
   ef="$1"; shift
   for line in "$@"; do
-    grep -qxF "$line" "$ef" 2>/dev/null || add_lines "$ef" "$line"
+    { tr -d '\r' < "$ef" | grep -qxF "$line"; } 2>/dev/null || add_lines "$ef" "$line"
   done
 }
 

@@ -27,7 +27,9 @@ test("ignore lines are added one by one, never skipped because one of them is al
   try {
     const put = (f, body) => { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, body); };
     put(join(repo, "sections", "main.liquid"), "<p>x</p>\n");
-    put(join(repo, ".gitignore"), "node_modules/\n");
+    // Saved on Windows, with CRLF line ends: grep on macOS read "/parity/\r" as another line and
+    // added /parity/ again on every install.
+    put(join(repo, ".gitignore"), "node_modules/\r\n/parity/\r\n");
     put(join(repo, ".shopifyignore"), "design/\n");
     execFileSync("git", ["init", "-q"], { cwd: repo, env: GIT_ENV });
     // No network: npm, npx and claude are stubs that do nothing.

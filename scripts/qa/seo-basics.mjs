@@ -16,18 +16,23 @@ const read = (p) => readFileSync(join(ROOT, p), "utf8");
 // printed on. Every ld+json block in the theme is read, not only Horizon's header: one theme
 // (30 Nov 2026) printed its Organization from a snippet as `shop.url | append: page.url`, this guard
 // passed, and the SEO walk failed "Organization url is not the homepage" on every page. A block
-// inside an {% if %} on the homepage only is left alone: page.url is the home there.
+// inside an {% if %} or {% elsif %} on the homepage only is left alone (page.url is the home
+// there), and so is one inside {% comment %}. A condition with "or" can let other pages in.
 const SITE_TYPES = /^"?(Organization|OnlineStore|WebSite)"?$/;
 const CURRENT_PAGE = /\b(page\.url|request\.path|canonical_url)\b/;
 const HOME_ONLY = /\b(request\.page_type|template(\.name)?)\s*==\s*['"]index['"]/;
 const STRING = /"(?:[^"\\]|\\.)*"/y;
 
+const COMMENT = /\{%-?\s*comment\s*-?%\}[\s\S]*?\{%-?\s*endcomment\s*-?%\}/g;
+const isHome = (condition) => HOME_ONLY.test(condition) && !/\bor\b/.test(condition);
+
 function homeOnly(text, at) {
   const open = [];
   for (const m of text.slice(0, at).matchAll(/\{%-?\s*(if|unless|case|elsif|else|endif|endunless|endcase)\b([\s\S]*?)%\}/g)) {
     if (m[1].startsWith("end")) open.pop();
-    else if (m[1] === "elsif" || m[1] === "else") open[open.length - 1] = false;
-    else open.push(m[1] === "if" && HOME_ONLY.test(m[2]));
+    else if (m[1] === "elsif") open[open.length - 1] = isHome(m[2]);
+    else if (m[1] === "else") open[open.length - 1] = false;
+    else open.push(m[1] === "if" && isHome(m[2]));
   }
   return open.includes(true);
 }
@@ -64,7 +69,7 @@ function currentPageSiteUrls() {
     let files = [];
     try { files = readdirSync(join(ROOT, dir)).filter((f) => f.endsWith(".liquid")); } catch { continue; }
     for (const f of files) {
-      const text = read(`${dir}/${f}`);
+      const text = read(`${dir}/${f}`).replace(COMMENT, (c) => c.replace(/[^\n]/g, " "));
       for (const m of text.matchAll(/<script[^>]*application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)) {
         if (homeOnly(text, m.index)) continue;
         for (const o of ldObjects(m[1])) {
