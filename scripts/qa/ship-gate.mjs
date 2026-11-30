@@ -76,7 +76,16 @@ const OTHER_THEME_WRITE = new RegExp(CLI + String.raw`(?:push|publish|delete|dev
 const MERGE = /(?:^|[;&|]\s*)gh\s+pr\s+merge\b/;
 // Only git's own options may sit between git and push (git -C dir push). Any other word is a
 // subcommand, so git stash push is a stash, not a push.
-const GIT_OPTIONS = String.raw`(?:(?:-C|-c|--git-dir|--work-tree|--namespace)\s+(?:"[^"]*"|'[^']*'|\S+)\s+|--?[A-Za-z][\w-]*(?:=\S+)?\s+)*`;
+// A value may be quoted or hold escaped spaces (git -C a\ b push). An option not listed here may
+// take one value, so a new option before push still leaves a push (fails toward checking).
+const OPT_VALUE = String.raw`(?:"[^"]*"|'[^']*'|(?:\\.|[^\s\\])+)`;
+const GIT_VALUELESS = String.raw`(?:-p|-P|--paginate|--no-pager|--bare|--no-replace-objects|--no-lazy-fetch|--no-optional-locks|--no-advice|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|--exec-path|--html-path|--man-path|--info-path)`;
+const GIT_WITH_VALUE = String.raw`(?:-C|-c|--git-dir|--work-tree|--namespace|--config-env|--super-prefix|--list-cmds|--attr-source)`;
+const GIT_OPTIONS = String.raw`(?:` +
+  GIT_WITH_VALUE + String.raw`(?:\s+|=)` + OPT_VALUE + String.raw`\s+|` +
+  GIT_VALUELESS + String.raw`(?:=` + OPT_VALUE + String.raw`)?\s+|` +
+  String.raw`(?!` + GIT_VALUELESS + String.raw`[\s=])--?[A-Za-z][\w-]*(?:=` + OPT_VALUE + String.raw`)?\s+(?:(?!-)` + OPT_VALUE + String.raw`\s+)?` +
+  String.raw`)*`;
 // An environment prefix (GIT_SSH_COMMAND=... git push) is still a push, and so is one run through
 // env, command or sudo, with their own options and env's assignments. Group 1 is the prefix.
 // command takes only -p here: command -v and -V name a program, they do not run it.
@@ -629,9 +638,18 @@ export function mergeVerdict({ files = [], body = "", checks = [] } = {}) {
 // A git step that only stages, commits or shows files, with no redirect or --output file, makes no approval: committing
 // a kit update has to git add scripts/approve.mjs (26 Nov 2026).
 const APPROVE = /(?:npm\s+run\s+approve\b|scripts\/approve\.mjs|release-approval)/;
-const GIT_READ_OR_STAGE = new RegExp(String.raw`^\s*git\s+` + GIT_OPTIONS + String.raw`(?:add|commit|diff|show|log|status|blame)\b`);
+// Only -C and --no-pager may come before the subcommand: -c, --config-env, --exec-path and the like
+// can make git run a program (an alias, a pager), and so can config or a GIT_PAGER/GIT_CONFIG_*
+// set by another step in the same command, so none of those leave the step exempt.
+const GIT_READ_OR_STAGE = new RegExp(String.raw`^\s*git\s+(?:(?:-C\s+` + OPT_VALUE + String.raw`|--no-pager)\s+)*(?:add|commit|diff|show|log|status|blame)\b`);
+const RUNS_A_PROGRAM = /alias\.|pager|--exec|GIT_CONFIG|GIT_EXEC_PATH|(?:^|[\s;&|(`])git\s(?:[^;&|\n]*\s)?config(?:\s|$)/i;
 export function makesApproval(command) {
-  return steps(executablePart(command)).some((s) => APPROVE.test(s) && !(GIT_READ_OR_STAGE.test(s) && !/>|--output\b/.test(s)));
+  const cmd = executablePart(command);
+  const scanned = (SHELL_INVOKED.test(command) ? cmd : withoutQuotedText(cmd)).replace(/--no-pager\b/g, "");
+  const tainted = RUNS_A_PROGRAM.test(scanned);
+  const exempt = (s) => !tainted && GIT_READ_OR_STAGE.test(s) && !/>|--output\b/.test(s) && !RUNS_A_PROGRAM.test(s.replace(/--no-pager\b/g, ""));
+  const asRun = (s) => s.replace(/\\(.)/g, "$1").replace(/["']/g, "");
+  return steps(cmd).some((s) => APPROVE.test(asRun(s)) && !exempt(s));
 }
 export function writesApprovalFile(filePath) {
   return /(^|\/)\.release-approval\.json$/.test(String(filePath || ""));

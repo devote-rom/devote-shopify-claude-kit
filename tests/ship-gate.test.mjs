@@ -62,6 +62,45 @@ test("rule 5: releasing, deploying and other files stay allowed", () => {
   assert.equal(writesApprovalFile(""), false);
 });
 
+test("rule 5: a read or stage step that can run a program through config is not exempt", () => {
+  for (const cmd of [
+    "git -c alias.st=!npm\\ run\\ approve status",
+    "git -c alias.add=!scripts/approve.mjs add .",
+    "git -c alias.add=!node\\ scripts/approve.mjs add .",
+    "git -c core.pager=scripts/approve.mjs log",
+    "git -c alias.add='!npm run approve -- --by x' add .",
+    "git --config-env core.pager=P log -- scripts/approve.mjs",
+    "git --exec-path=/tmp/x status -- scripts/approve.mjs",
+    "git --git-dir=/tmp/x/.git log -- scripts/approve.mjs",
+    'git config core.pager sh; git log -1 --format="npm run approve"',
+    'export GIT_PAGER=sh; git log -1 --format="npm run approve"',
+    'export PAGER=sh && git log -1 --format="npm run approve"',
+    'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.pager GIT_CONFIG_VALUE_0=sh; git log -1 --format="npm run approve"',
+    "git config alias.st '!npm run approve'; git st",
+  ]) assert.equal(makesApproval(cmd), true, cmd);
+  for (const cmd of [
+    "git --no-pager diff -- scripts/approve.mjs",
+    'git -C "/Users/a/Client Themes/acme" --no-pager log -1 -- scripts/approve.mjs',
+  ]) assert.equal(makesApproval(cmd), false, cmd);
+});
+
+test("rule 4: an option value with an escaped space, --config-env, or an unknown option still leaves a push", () => {
+  for (const cmd of [
+    "git -C a\\ b push",
+    "git -C 'a b' push origin x",
+    "git --config-env a=B push",
+    "git --config-env=a=B push",
+    "git --git-dir=a\\ b/.git push",
+    "git --some-new-option value push",
+    "git -x push",
+  ]) assert.equal(isGitPush(cmd), true, cmd);
+  for (const cmd of [
+    "git -p stash push",
+    "git --no-pager --literal-pathspecs stash push -m x",
+    "git -C a\\ b stash push",
+  ]) assert.equal(isGitPush(cmd), false, cmd);
+});
+
 test("rule 4: a git push is checked, a git stash push is not", () => {
   for (const cmd of [
     "git push",
