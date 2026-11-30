@@ -4,8 +4,9 @@
 // Exists because one brand parks the kit's .shopifyignore outside the repo (it hides templates
 // from Live Sync pulls and theme share), and deploy died with "ENOENT ... .shopifyignore" before
 // pushing anything (Rom, 30 Nov 2026). Runs the real deploy.mjs against a fake Shopify CLI that
-// honours --ignore and .shopifyignore the way the real one does (templates/*.json also covers
-// templates/customers/, as the CLI rewrites it to templates/**/*.json), and logs every file each push sent
+// honours --ignore and .shopifyignore the way the real one does (templates/*.json also covers one
+// folder down, templates/customers/ and templates/metaobject/, because the CLI rewrites it to
+// templates/**/*.json and matches with noglobstar), and logs every file each push sent
 // (editor files match the theme, so the editor check passes and only the push decides what goes).
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -26,7 +27,7 @@ const values = (n) => a.flatMap((x, i) => (x === n ? [a[i + 1]] : []));
 const glob = (g) => {
   const body = g.replace(/[.]/g, "\\\\.").replace(/\\*/g, "[^/]*");
   const nested = /^templates\\/\\*(\\.(json|liquid))?$/.test(g);
-  return new RegExp("^" + (nested ? body.replace("templates/", "templates/(?:.+/)?") : body) + "$");
+  return new RegExp("^" + (nested ? body.replace("templates/", "templates/(?:[^/]+/)?") : body) + "$");
 };
 const walk = (d) => readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? walk(join(d, f)) : [join(d, f)]));
 const rel = (root, f) => relative(root, f).split("\\\\").join("/");
@@ -58,6 +59,7 @@ const put = (root, files) => { for (const [f, body] of Object.entries(files)) { 
 const EDITOR = {
   "templates/index.json": '{ "sections": {} }',
   "templates/customers/account.json": '{ "sections": {} }',
+  "templates/metaobject/book.json": '{ "sections": {} }',
   "config/settings_data.json": '{ "current": {} }',
   "sections/header-group.json": '{ "sections": {} }',
   "locales/en.default.json": '{ "general": {} }',
