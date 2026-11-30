@@ -324,11 +324,15 @@ function remoteKey(value, base) {
   return `path:${lowerOnWindows((real && commonGitDir(real)) || real || local)}`;
 }
 
-/** A repo's remote names and the keys of every url and pushurl; null when its config cannot be read whole. */
+/**
+ * A repo's remote names and the keys of every url and pushurl; null when its config cannot be read
+ * whole. An include, or a [url] section (insteadOf, pushInsteadOf), means git may push somewhere
+ * the urls do not say, so that config is not read at all.
+ */
 function repoRemotes(common, base) {
   let text;
   try { text = readFileSync(join(common, "config"), "utf8"); } catch { return null; }
-  if (/^\s*\[\s*include/im.test(text)) return null;
+  if (/^\s*\[\s*(?:include|url[\s."\]])/im.test(text)) return null;
   const names = new Set();
   const keys = new Set();
   let remote = null;

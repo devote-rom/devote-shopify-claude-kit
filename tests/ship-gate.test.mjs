@@ -361,6 +361,20 @@ test("rule 4: a push inside the project, or in a directory that cannot be placed
   assert.equal(outside('git -C "../other repo" push', { root }), false, "no cwd: a relative -C cannot be placed");
 });
 
+test("rule 4: a repo whose config rewrites URLs (insteadOf) cannot be compared, so stays gated", () => {
+  const { base, root, other } = twoRepos();
+  const o = { root, cwd: root };
+  assert.equal(outside(`cd "${fwd(other)}" && git push`, o), true, "control: plain other repo");
+  const alias = join(base, "alias repo");
+  gitRepo(alias, "gh:acme/theme");
+  git(alias, "config", "url.https://github.com/.insteadOf", "gh:");
+  assert.equal(outside(`cd "${fwd(alias)}" && git push`, o), false, "insteadOf turns gh: into the project's remote");
+  const pushAlias = join(base, "push alias repo");
+  gitRepo(pushAlias, "git@github.com:acme/other-tool.git");
+  git(pushAlias, "config", "url.https://github.com/acme/theme.pushInsteadOf", "git@github.com:acme/other-tool");
+  assert.equal(outside(`git -C "${fwd(pushAlias)}" push`, o), false, "pushInsteadOf");
+});
+
 test("rule 4: a worktree of the project's own repo outside the root is the same repo, so stays gated", () => {
   const base = mkdtempSync(join(tmpdir(), "gate-wt-"));
   const root = join(base, "brand theme");
