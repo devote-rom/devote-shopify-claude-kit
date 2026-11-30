@@ -5,12 +5,78 @@
 // page it was rendered on, indexable search result pages, and no meta description on any page
 // whose merchant left the field blank. It checks only what the code decides on its own; what
 // content and settings decide is checked on the rendered pages by seo-walk.mjs (`npm run seo`).
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (p) => readFileSync(join(ROOT, p), "utf8");
+
+// An Organization, OnlineStore or WebSite url built from the current page names whichever page it is
+// printed on. Every ld+json block in the theme is read, not only Horizon's header: one theme
+// (30 Nov 2026) printed its Organization from a snippet as `shop.url | append: page.url`, this guard
+// passed, and the SEO walk failed "Organization url is not the homepage" on every page. A block
+// inside an {% if %} on the homepage only is left alone: page.url is the home there.
+const SITE_TYPES = /^"?(Organization|OnlineStore|WebSite)"?$/;
+const CURRENT_PAGE = /\b(page\.url|request\.path|canonical_url)\b/;
+const HOME_ONLY = /\b(request\.page_type|template(\.name)?)\s*==\s*['"]index['"]/;
+const STRING = /"(?:[^"\\]|\\.)*"/y;
+
+function homeOnly(text, at) {
+  const open = [];
+  for (const m of text.slice(0, at).matchAll(/\{%-?\s*(if|unless|case|elsif|else|endif|endunless|endcase)\b([\s\S]*?)%\}/g)) {
+    if (m[1].startsWith("end")) open.pop();
+    else if (m[1] === "elsif" || m[1] === "else") open[open.length - 1] = false;
+    else open.push(m[1] === "if" && HOME_ONLY.test(m[2]));
+  }
+  return open.includes(true);
+}
+
+// Each JSON object in a block, at any depth, with its @type and the values of its own "url" keys.
+// Liquid in the block is set aside first, so its braces and quotes are never read as JSON.
+function ldObjects(block) {
+  const tags = [];
+  const json = block.replace(/\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}/g, (t) => `\u0000${tags.push(t) - 1}\u0001`);
+  const restore = (s) => s.replace(/\u0000(\d+)\u0001/g, (_, n) => tags[n]);
+  const valueAt = (i) => (json.slice(i).match(/^\s*("(?:[^"\\]|\\.)*"|\[[^\]]*\]|[^,}\n]*)/) || [, ""])[1].trim();
+  const objects = [], stack = [];
+  for (let i = 0; i < json.length; i++) {
+    const c = json[i];
+    if (c === "{") stack.push({ type: "", urls: [] });
+    else if (c === "}") { const o = stack.pop(); if (o) objects.push(o); }
+    else if (c === '"') {
+      STRING.lastIndex = i;
+      const str = STRING.exec(json)?.[0] ?? '"';
+      i += str.length - 1;
+      const colon = json.slice(i + 1).match(/^\s*:/);
+      if (!colon || !stack.length) continue;
+      const value = restore(valueAt(i + 1 + colon[0].length));
+      if (str === '"@type"') stack[stack.length - 1].type = value;
+      if (str === '"url"') stack[stack.length - 1].urls.push(value);
+    }
+  }
+  return objects;
+}
+
+function currentPageSiteUrls() {
+  const out = [];
+  for (const dir of ["layout", "sections", "snippets", "blocks"]) {
+    let files = [];
+    try { files = readdirSync(join(ROOT, dir)).filter((f) => f.endsWith(".liquid")); } catch { continue; }
+    for (const f of files) {
+      const text = read(`${dir}/${f}`);
+      for (const m of text.matchAll(/<script[^>]*application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)) {
+        if (homeOnly(text, m.index)) continue;
+        for (const o of ldObjects(m[1])) {
+          const type = (o.type.replace(/[[\]"\s]/g, "").split(",").find((t) => SITE_TYPES.test(t)) || "");
+          if (type && o.urls.some((u) => CURRENT_PAGE.test(u))) out.push(`${dir}/${f}: ${type} url must be the shop's home (shop.url), not the current page`);
+        }
+      }
+    }
+  }
+  return out;
+}
+
 const problems = [];
 // Not every theme has sections/header.liquid (one older theme, 27 Nov 2026, crashed the guard with
 // ENOENT on every run). A header group's sections are checked below with the other groups.
@@ -21,7 +87,7 @@ if (!hasHeader && !existsSync(join(ROOT, "sections/header-group.json"))) console
 const legacy = !existsSync(join(ROOT, "snippets/meta-tags.liquid"));
 const meta = legacy ? read("layout/theme.liquid") : read("snippets/meta-tags.liquid");
 if (/<h1 class="visually-hidden">/.test(header)) problems.push("sections/header.liquid: a hidden H1 makes a second H1 on the homepage; the hero carries the H1");
-if (/request\.origin \| append: page\.url/.test(header)) problems.push("sections/header.liquid: Organization url must be the shop's home (shop.url), not the current page");
+for (const p of currentPageSiteUrls()) problems.push(p);
 if (!/page_type == 'search'[\s\S]{0,120}noindex/.test(meta)) problems.push("snippets/meta-tags.liquid: search result pages need <meta name=\"robots\" content=\"noindex, follow\">");
 if (!/if page_description == blank/.test(meta)) problems.push("snippets/meta-tags.liquid: pages with no description of their own need a fallback description");
 

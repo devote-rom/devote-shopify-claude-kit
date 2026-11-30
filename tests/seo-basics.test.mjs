@@ -64,3 +64,53 @@ test("a theme with no sections/header.liquid is checked, not crashed on, and say
   assert.match(grouped.out, /sections\/site-header\.liquid: renders an <h1> from sections\/header-group\.json/);
   assert.doesNotMatch(grouped.out, /not checked/);
 });
+
+test("an Organization or WebSite url built from the current page fails in any file, in every spelling", () => {
+  const org = guard({
+    "sections/header.liquid": HEADER,
+    "snippets/structured-data-header.liquid": ld(`{
+  "@context": "http://schema.org",
+  "@type": "Organization",
+  "name": {{ shop.name | json }},
+  "url": {{ shop.url | append: page.url | json }}
+}`),
+  });
+  assert.equal(org.status, 1, org.out);
+  assert.match(org.out, /snippets\/structured-data-header\.liquid: Organization url must be the shop's home \(shop\.url\), not the current page/);
+
+  const site = guard({
+    "sections/header.liquid": HEADER,
+    "layout/theme.liquid": LAYOUT.replace("</head>", ld(`{ "@context": "https://schema.org", "@type": "WebSite", "url": "{{ shop.url }}{{ request.path }}" }`) + "</head>"),
+  });
+  assert.equal(site.status, 1, site.out);
+  assert.match(site.out, /layout\/theme\.liquid: WebSite url must be the shop's home \(shop\.url\), not the current page/);
+
+  const canonical = guard({ "sections/header.liquid": HEADER, "snippets/org.liquid": ld(`{"@type":"Organization","url":{{ canonical_url | json }}}`) });
+  assert.match(canonical.out, /snippets\/org\.liquid: Organization url/, canonical.out);
+
+  // Horizon's spelling, in its header: the same problem line as before, so brand baselines still match.
+  const horizon = guard({ "sections/header.liquid": HEADER + ld(`{
+  "@context": "http://schema.org",
+  "@type": "Organization",
+  "name": {{ shop.name | json }},
+  {% if settings.logo %}"logo": {{ settings.logo | image_url: width: 500 | prepend: "https:" | json }},{% endif %}
+  "url": {{ request.origin | append: page.url | json }}
+}`) });
+  assert.match(horizon.out, /^  sections\/header\.liquid: Organization url must be the shop's home \(shop\.url\), not the current page$/m, horizon.out);
+});
+
+test("the shop's own url passes, and so do other objects' urls and a block printed on the homepage only", () => {
+  const r = guard({
+    "sections/header.liquid": HEADER,
+    "snippets/org.liquid": ld(`{ "@type": "Organization", "url": {{ shop.url | json }}, "logo": { "@type": "ImageObject", "url": {{ settings.logo | image_url: width: 500 | json }} } }`),
+    "snippets/article.liquid": ld(`{
+  "@type": "Article",
+  "url": {{ canonical_url | json }},
+  "mainEntityOfPage": {{ request.origin | append: page.url | json }},
+  "publisher": { "@type": "Organization", "name": {{ shop.name | json }}, "url": {{ shop.url | json }} }
+}`),
+    "snippets/home-only.liquid": `{%- if request.page_type == 'index' -%}\n${ld(`{ "@type": "WebSite", "url": {{ shop.url | append: page.url | json }} }`)}{%- endif -%}\n`,
+    "snippets/home-template.liquid": `{% if template.name == 'index' %}{% if settings.show_org %}\n${ld(`{ "@type": "Organization", "url": {{ canonical_url | json }} }`)}{% endif %}{% endif %}\n`,
+  });
+  assert.equal(r.status, 0, r.out);
+});
