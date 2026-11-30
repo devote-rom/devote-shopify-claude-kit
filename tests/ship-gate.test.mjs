@@ -73,6 +73,24 @@ test("rule 4: a git push is checked, a git stash push is not", () => {
   }
 });
 
+test("rule 4: push is only a push as git's own subcommand, never after another one", () => {
+  for (const cmd of [
+    "git stash push",
+    "git stash push -m x -- f",
+    'git stash push -m "before Live Sync" -- design/state-pages.json',
+    "git -C theme stash push -m x",
+    "git --no-pager stash push",
+    "git subtree push --prefix=dist origin gh-pages",
+    "git -c core.pager=cat subtree push --prefix dist origin x",
+  ]) assert.equal(isGitPush(cmd), false, cmd);
+  for (const cmd of [
+    "git push",
+    "git -C dir push",
+    "git -c k=v push",
+    "git -c k=v --no-pager push origin main",
+  ]) assert.equal(isGitPush(cmd), true, cmd);
+});
+
 test("rule 4: a push named inside quotes or a heredoc is data, not a push", () => {
   for (const cmd of [
     'grep -rn "deny | git push" scripts',
