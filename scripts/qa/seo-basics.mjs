@@ -12,7 +12,11 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (p) => readFileSync(join(ROOT, p), "utf8");
 const problems = [];
-const header = read("sections/header.liquid");
+// Not every theme has sections/header.liquid (one older theme, 27 Nov 2026, crashed the guard with
+// ENOENT on every run). A header group's sections are checked below with the other groups.
+const hasHeader = existsSync(join(ROOT, "sections/header.liquid"));
+const header = hasHeader ? read("sections/header.liquid") : "";
+if (!hasHeader && !existsSync(join(ROOT, "sections/header-group.json"))) console.log("  not checked: no sections/header.liquid or sections/header-group.json, so the header's hidden H1 was not looked for");
 // Horizon keeps the head tags in snippets/meta-tags; older themes keep them in the layout.
 const legacy = !existsSync(join(ROOT, "snippets/meta-tags.liquid"));
 const meta = legacy ? read("layout/theme.liquid") : read("snippets/meta-tags.liquid");
