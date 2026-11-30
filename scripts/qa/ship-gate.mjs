@@ -271,18 +271,44 @@ function gitTop(dir) {
 }
 
 /**
+ * The repository's common .git directory for the repo git would use in dir: the same for a main
+ * checkout and every one of its worktrees. undefined when there is no repo, null when a .git file
+ * cannot be read as one.
+ */
+function commonGitDir(dir) {
+  const top = gitTop(dir);
+  if (top === null) return undefined;
+  const dotGit = join(top, ".git");
+  try {
+    if (statSync(dotGit).isDirectory()) return realpathSync.native(dotGit);
+    const line = readFileSync(dotGit, "utf8").match(/^gitdir:\s*(.+?)\s*$/m);
+    if (!line) return null;
+    const gitDir = realpathSync.native(resolve(top, line[1]));
+    const common = join(gitDir, "commondir");
+    return existsSync(common) ? realpathSync.native(resolve(gitDir, readFileSync(common, "utf8").trim())) : gitDir;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Whether every push in the command runs in another repo: a directory outside the project root
- * that neither holds the project nor belongs to a repo that does. That repo gates its own pushes,
- * not this project's qa (30 Nov 2026: a push of a kit branch was denied with a brand theme's guard
- * failures). Anything it cannot place stays gated.
+ * that neither holds the project nor shares its repository (a folder of a repo that holds it, or
+ * a worktree of the project's own repo). That repo gates its own pushes, not this project's qa
+ * (30 Nov 2026: a push of a kit branch was denied with a brand theme's guard failures). Anything
+ * it cannot place stays gated.
  */
 export function pushesOutsideRoot(command, { root = ROOT, cwd } = {}) {
   const dirs = pushDirectories(command, { cwd });
   if (dirs.length === 0 || dirs.length !== pushSteps(command).length || dirs.includes(null)) return false;
   const top = realDir(root, null) ?? resolve(root);
+  const rootCommon = commonGitDir(top);
+  if (rootCommon === null) return false;
   return dirs.every((d) => {
     const repo = gitTop(d);
-    return !within(d, top) && !within(top, d) && !(repo && within(top, repo));
+    const common = commonGitDir(d);
+    if (common === null || within(d, top) || within(top, d) || (repo && within(top, repo))) return false;
+    return !(common && rootCommon && relative(common, rootCommon) === "");
   });
 }
 

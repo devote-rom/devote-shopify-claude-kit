@@ -22,11 +22,11 @@ import {
   isLivePullOnly,
   themeFoldersDirty,
 } from "../scripts/qa/ship-gate.mjs";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 
 test("rule 5: Claude never makes an approval, however it is spelled", () => {
   for (const cmd of [
@@ -227,6 +227,32 @@ test("rule 4: a push inside the project, or in a directory that cannot be placed
   assert.equal(pushesOutsideRoot("git push", { root }), false, "no cwd: a plain push cannot be placed");
   assert.equal(pushesOutsideRoot('cd "../other repo" && git push', { root }), false, "no cwd: a relative cd cannot be placed");
   assert.equal(pushesOutsideRoot('git -C "../other repo" push', { root }), false, "no cwd: a relative -C cannot be placed");
+});
+
+test("rule 4: a worktree of the project's own repo outside the root is the same repo, so stays gated", () => {
+  const base = mkdtempSync(join(tmpdir(), "gate-wt-"));
+  const root = join(base, "brand theme");
+  const worktree = join(base, "brand hotfix");
+  const other = join(base, "other repo");
+  mkdirSync(root);
+  mkdirSync(other);
+  const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_"))), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
+  for (const dir of [root, other]) {
+    execFileSync("git", ["init", "-q"], { cwd: dir, env, stdio: "pipe" });
+    execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "init"], { cwd: dir, env, stdio: "pipe" });
+  }
+  execFileSync("git", ["worktree", "add", "-q", "-b", "hotfix", worktree], { cwd: root, env, stdio: "pipe" });
+  const o = { root, cwd: root };
+  for (const cmd of [
+    `cd "${fwd(worktree)}" && git push -u origin hotfix`,
+    `git -C "${fwd(worktree)}" push`,
+  ]) assert.equal(pushesOutsideRoot(cmd, o), false, cmd);
+  assert.equal(pushesOutsideRoot("git push", { root, cwd: worktree }), false, "session in the worktree");
+  assert.equal(pushesOutsideRoot("git push", { root: worktree, cwd: root }), false, "project is the worktree, push from the main checkout");
+  assert.equal(pushesOutsideRoot(`cd "${fwd(other)}" && git push`, o), true, "a separate repo is still outside");
+  rmSync(join(worktree, ".git"));
+  writeFileSync(join(worktree, ".git"), "not a gitdir line\n");
+  assert.equal(pushesOutsideRoot(`cd "${fwd(worktree)}" && git push`, o), false, "an unreadable .git file stays gated");
 });
 
 test("rule 4: a Git Bash drive path (/c/...) is read as that drive", { skip: process.platform !== "win32" }, () => {
