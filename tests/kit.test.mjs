@@ -86,5 +86,5 @@ test("the npm guard stops a global install only when it would fail, and always s
   assert.equal(advice("npm install", false), null);
   assert.equal(globalFolderWritable("/usr/bin"), false);
   const hooks = JSON.parse(readFileSync(join(KIT, "hooks/hooks.json"), "utf8"));
-  assert.ok(JSON.stringify(hooks.hooks.PreToolUse).includes("npm-global-guard.mjs"));
+  assert.ok(JSON.stringify(hooks.hooks.PreToolUse).includes(" npm-global-guard"));
 });
