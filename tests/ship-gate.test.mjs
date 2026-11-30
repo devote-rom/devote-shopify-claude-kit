@@ -126,6 +126,44 @@ test("rule 4: SKIP_QA=1 in front of every push skips the checks, as the deny mes
   ]) assert.equal(skipsQa(cmd), false, cmd);
 });
 
+test("rule 4: a push wrapped in env, command or sudo is still a push", () => {
+  for (const cmd of [
+    "env FOO=1 git push",
+    "env git push origin main",
+    "env -i PATH=/usr/bin git push",
+    "env -u GIT_DIR git push",
+    "command git push",
+    "sudo git push",
+    "sudo -u deploy git push origin main",
+    "sudo -E env FOO=1 git -C theme push",
+    "GIT_TRACE=1 env FOO=1 git push",
+    "cd theme && env FOO=1 git push -u origin hotfix/x",
+  ]) assert.equal(isGitPush(cmd), true, cmd);
+  for (const cmd of [
+    "env FOO=1 git status",
+    "command -v git",
+    "sudo git stash push",
+    "env git subtree push --prefix dist origin x",
+    "env FOO=1 npm run deploy",
+  ]) assert.equal(isGitPush(cmd), false, cmd);
+});
+
+test("rule 4: SKIP_QA=1 among env's or sudo's assignments skips the checks too", () => {
+  for (const cmd of [
+    "env SKIP_QA=1 git push origin HEAD",
+    "env FOO=1 SKIP_QA=1 git push",
+    "SKIP_QA=1 env git push",
+    "sudo SKIP_QA=1 git push",
+  ]) assert.equal(skipsQa(cmd), true, cmd);
+  for (const cmd of [
+    "env FOO=1 git push",
+    "env SKIP_QA=0 git push",
+    "command git push",
+    "env SKIP_QA=1 git fetch && git push",
+    "env SKIP_QA=1 git push origin a && sudo git push origin b",
+  ]) assert.equal(skipsQa(cmd), false, cmd);
+});
+
 const GREEN = [{ name: "theme-check", conclusion: "SUCCESS" }];
 const REVIEWED = "Code review: /code-review high, 2 findings, 2 fixed.";
 const LOOKED_AT = "Preview: https://acme.myshopify.com/?preview_theme_id=123456789\nChecked at 375px and 1440px.";

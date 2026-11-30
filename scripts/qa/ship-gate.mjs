@@ -74,8 +74,11 @@ const MERGE = /(?:^|[;&|]\s*)gh\s+pr\s+merge\b/;
 // Only git's own options may sit between git and push (git -C dir push). Any other word is a
 // subcommand, so git stash push is a stash, not a push.
 const GIT_OPTIONS = String.raw`(?:(?:-C|-c|--git-dir|--work-tree|--namespace)\s+(?:"[^"]*"|'[^']*'|\S+)\s+|--?[A-Za-z][\w-]*(?:=\S+)?\s+)*`;
-// An environment prefix (GIT_SSH_COMMAND=... git push) is still a push. Group 1 is the prefix.
-const PUSH_STEP = new RegExp(String.raw`^\s*((?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*)\s+)*)git\s+` + GIT_OPTIONS + String.raw`push\b`);
+// An environment prefix (GIT_SSH_COMMAND=... git push) is still a push, and so is one run through
+// env, command or sudo, with their own options and env's assignments. Group 1 is the prefix.
+const ASSIGNMENT = String.raw`[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*)\s+`;
+const WRAPPER = String.raw`(?:env|command|sudo)\s+(?:(?:-[uUgCDhpSrt]|--(?:user|group|unset|chdir|split-string))(?:\s+|=)(?:"[^"]*"|'[^']*'|\S+)\s+|--?[A-Za-z][\w-]*(?:=\S+)?\s+|--\s+)*`;
+const PUSH_STEP = new RegExp(String.raw`^\s*((?:` + ASSIGNMENT + "|" + WRAPPER + String.raw`)*)git\s+` + GIT_OPTIONS + String.raw`push\b`);
 
 /**
  * Empty every quoted string: '...' and "..." become '' and "".
