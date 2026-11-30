@@ -75,7 +75,7 @@ code=$?
 case "$code" in
   0) cat "$err" >&2 ;;
   2) cat "$err" >&2; rm -f "$err"; exit 2 ;;
-  *) note "exit $code with $node_bin: $(tr '\n' ' ' < "$err" | cut -c 1-600)" ;;
+  *) note "exit $code with $node_bin: $(tr '\r\n' '  ' < "$err" | cut -c 1-600)" ;;
 esac
 rm -f "$err"
 exit 0
