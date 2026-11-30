@@ -300,13 +300,15 @@ export function linkVerdict({ status, hops, finalUrl, error }) {
   return undefined;
 }
 
-// Robots-disallowed, session or asset URLs: not pages a crawler follows.
+// Robots-disallowed, session or asset URLs: not pages a crawler follows. customer_authentication is the
+// login on new customer accounts, which answers a script with 403 or 406 (one store, 30 Nov 2026: a
+// links FAIL on every deploy that the theme could not fix).
 export function linkIsCheckable(url, origin) {
   let u;
   try { u = new URL(url, origin); } catch { return false; }
   const o = new URL(origin);
   if (!/^https?:$/.test(u.protocol) || u.hostname.replace(/^www\./, "") !== o.hostname.replace(/^www\./, "")) return false;
-  if (/^\/(cart|checkout|checkouts|account|orders|search|cdn|services|wpm|web-pixels)(\/|$)/.test(u.pathname)) return false;
+  if (/^\/(cart|checkout|checkouts|account|customer_authentication|orders|search|cdn|services|wpm|web-pixels)(\/|$)/.test(u.pathname)) return false;
   if ([...u.searchParams.keys()].some((k) => /^(filter\.|sort_by|q$|variant$|page$)/.test(k))) return false;
   if (/\/collections\/[^/]+\/[^/]*\+/.test(u.pathname)) return false;
   return true;
