@@ -21,7 +21,8 @@
 //
 //   4. PUSH: git push must pass "npm run qa" first. A gate, not a block: pushing
 //      is Claude's to do, it just has to be green. Bypass: SKIP_QA=1, in front of the
-//      push (SKIP_QA=1 git push) or in the environment.
+//      push (SKIP_QA=1 git push) or in the environment. A push that runs in another repo
+//      (cd <dir> or git -C <dir>, outside this project) is that repo's to gate.
 //
 //   6. CHECKS HOLD: Claude never accepts its own screenshots (npm run visual -- --approve, or
 //      copying into design/visual-baseline/) and never writes .qa-pass.json, the record that
@@ -43,9 +44,10 @@
 // Claude Code hooks only see Claude Code's own tool calls. What a developer runs
 // in their own terminal goes through .git/hooks/pre-push instead.
 import { execSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep as pathSep } from "node:path";
 import { checkStore, storesInCommand } from "../dev-store.mjs";
 import { isMain } from "../platform.mjs";
 
@@ -120,6 +122,168 @@ export function isGitPush(command) {
 export function skipsQa(command) {
   const pushes = pushSteps(command);
   return pushes.length > 0 && pushes.every((m) => /(?:^|\s)SKIP_QA=1\s/.test(` ${m[1]}`));
+}
+
+// After one of these, a later step's directory is not known: a subshell, a pipeline, a background
+// job, or a step that runs only when the one before it failed.
+const UNCERTAIN_SEPARATORS = new Set(["|", "||", "&", "(", ")", "$(", "`"]);
+
+/** Steps split at control operators outside quotes, each with the operator that led into it. */
+function stepsWithSeparators(command) {
+  const out = [];
+  let text = "";
+  let sep = "";
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (c === "\\") { text += command.slice(i, i + 2); i++; continue; }
+    if (c === "'" || c === '"') {
+      let j = i + 1;
+      while (j < command.length && command[j] !== c) j += c === '"' && command[j] === "\\" ? 2 : 1;
+      text += command.slice(i, j + 1);
+      i = j;
+      continue;
+    }
+    const two = command.slice(i, i + 2);
+    const redirect = c === "&" && (/[<>]$/.test(text) || command[i + 1] === ">");
+    const op = ["&&", "||", "$("].includes(two) ? two : !redirect && ";&|\n`()".includes(c) ? c : null;
+    if (!op) { text += c; continue; }
+    out.push({ sep, text });
+    text = "";
+    sep = op;
+    i += op.length - 1;
+  }
+  out.push({ sep, text });
+  return out;
+}
+
+/**
+ * The words of one step as the shell would pass them, or null for a word whose value is only known
+ * at run time ($VAR, a glob, ~user). Returns null for the whole step on an unterminated quote.
+ */
+function shellWords(text) {
+  const words = [];
+  let word = null;
+  let dynamic = false;
+  const end = () => { if (word !== null) words.push(dynamic ? null : word); word = null; dynamic = false; };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (/\s/.test(c)) { end(); continue; }
+    const starting = word === null;
+    word ??= "";
+    if (c === "\\") { word += text[++i] ?? ""; continue; }
+    if (c === "'") {
+      const j = text.indexOf("'", i + 1);
+      if (j < 0) return null;
+      word += text.slice(i + 1, j);
+      i = j;
+      continue;
+    }
+    if (c === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') {
+        if (text[j] === "\\" && '"\\$`'.includes(text[j + 1] ?? "")) { word += text[j + 1]; j += 2; continue; }
+        if (text[j] === "$" || text[j] === "`") dynamic = true;
+        word += text[j++];
+      }
+      if (j >= text.length) return null;
+      i = j;
+      continue;
+    }
+    if (c === "~" && starting && /^(?:\/|\s|$)/.test(text.slice(i + 1))) { word += homedir(); continue; }
+    if ("$`*?[{~".includes(c)) dynamic = true;
+    word += c;
+  }
+  end();
+  return words;
+}
+
+/** An existing directory's real path, or null. A Git Bash drive path (/c/x) is read as C:/x on Windows. */
+function realDir(path, from) {
+  if (path === null) return null;
+  const native = process.platform === "win32" ? path.replace(/^\/([A-Za-z])(?=\/|$)/, "$1:") : path;
+  if (!isAbsolute(native) && from === null) return null;
+  try {
+    const real = realpathSync.native(from === null ? native : resolve(from, native));
+    return statSync(real).isDirectory() ? real : null;
+  } catch {
+    return null;
+  }
+}
+
+const CD = /^(?:cd|pushd)$/;
+const DIR_UNKNOWN_AFTER = /^\s*(?:popd|source|\.|eval|exec)(?:\s|$)/;
+const GIT_ELSEWHERE = /^(?:GIT_DIR|GIT_WORK_TREE)=|^(?:-C|-D|--chdir)(?:=|$)/;
+
+/** Where git runs for a push step, given the directory the step starts in (null: not known). */
+function pushStepDir(words, dir) {
+  const git = words.indexOf("git");
+  if (git < 0 || words.slice(0, git).some((w) => w === null || GIT_ELSEWHERE.test(w))) return null;
+  for (let i = git + 1; i < words.length && words[i] !== "push"; i++) {
+    const w = words[i];
+    if (w === null || /^--(?:git-dir|work-tree)\b/.test(w)) return null;
+    if (w === "-C") dir = realDir(words[++i] ?? null, dir);
+    else if (w === "-c" || w === "--namespace") i++;
+  }
+  return dir;
+}
+
+/**
+ * The directory each push in the command runs in, in order; null where it cannot be told. Follows
+ * cd and pushd from the session's directory (the hook's cwd) and git -C. A directory that does not
+ * exist, a subshell, a pipe or || before the push, $VAR, a glob or cd - all count as not known.
+ */
+export function pushDirectories(command, { cwd } = {}) {
+  const cmd = (SHELL_INVOKED.test(command) ? command : withoutHeredocBodies(command)).replace(/(?<!\\)((?:\\\\)*)\\\r?\n/g, "$1 ");
+  const found = [];
+  let dir = cwd ? realDir(cwd, null) : null;
+  let uncertain = false;
+  for (const { sep, text } of stepsWithSeparators(cmd)) {
+    if (UNCERTAIN_SEPARATORS.has(sep)) uncertain = true;
+    if (uncertain) dir = null;
+    const words = shellWords(text);
+    if (PUSH_STEP.test(withoutQuotedText(text))) {
+      found.push(words === null ? null : pushStepDir(words, dir));
+      continue;
+    }
+    if (words === null) { dir = null; continue; }
+    const n = words[0] === "builtin" ? 1 : 0;
+    if (CD.test(words[n] ?? "")) {
+      const args = words.slice(n + 1);
+      while (args.length && args[0] !== null && /^-[LPe@]+$/.test(args[0])) args.shift();
+      if (args[0] === "--") args.shift();
+      dir = args.length === 0 ? realDir(homedir(), null) : args.length === 1 && args[0] !== "-" ? realDir(args[0], dir) : null;
+    } else if (DIR_UNKNOWN_AFTER.test(text)) dir = null;
+  }
+  return found;
+}
+
+const within = (child, parent) => {
+  const rel = relative(parent, child);
+  return !(rel === ".." || rel.startsWith(`..${pathSep}`) || isAbsolute(rel));
+};
+
+/** The nearest folder at or above dir holding a .git entry: the repo git would use there. */
+function gitTop(dir) {
+  for (let d = dir; ; d = dirname(d)) {
+    if (existsSync(join(d, ".git"))) return d;
+    if (dirname(d) === d) return null;
+  }
+}
+
+/**
+ * Whether every push in the command runs in another repo: a directory outside the project root
+ * that neither holds the project nor belongs to a repo that does. That repo gates its own pushes,
+ * not this project's qa (30 Nov 2026: a push of a kit branch was denied with a brand theme's guard
+ * failures). Anything it cannot place stays gated.
+ */
+export function pushesOutsideRoot(command, { root = ROOT, cwd } = {}) {
+  const dirs = pushDirectories(command, { cwd });
+  if (dirs.length === 0 || dirs.length !== pushSteps(command).length || dirs.includes(null)) return false;
+  const top = realDir(root, null) ?? resolve(root);
+  return dirs.every((d) => {
+    const repo = gitTop(d);
+    return !within(d, top) && !within(top, d) && !(repo && within(top, repo));
+  });
 }
 
 // A shell in command position. If one is present, every character of the command
@@ -445,10 +609,13 @@ function main() {
 
   let command = "";
   let filePath = "";
+  let cwd;
   try {
-    const input = JSON.parse(payload)?.tool_input ?? {};
+    const parsed = JSON.parse(payload);
+    const input = parsed?.tool_input ?? {};
     command = input.command ?? "";
     filePath = input.file_path ?? input.notebook_path ?? "";
+    cwd = typeof parsed?.cwd === "string" && parsed.cwd ? parsed.cwd : undefined;
   } catch {
     // An unparseable payload must not silently permit a publish. Fail closed on
     // the rule with no bypass; the push gate can fail open.
@@ -593,6 +760,12 @@ function main() {
 
   // Rule 4: pushes must be green
   if (!isGitPush(command)) allow();
+  if (pushesOutsideRoot(command, { cwd })) {
+    process.stdout.write(JSON.stringify({
+      systemMessage: "Push runs outside this project, so this project's npm run qa does not apply to it.",
+    }));
+    process.exit(0);
+  }
   if (process.env.SKIP_QA === "1" || skipsQa(command)) {
     process.stdout.write(JSON.stringify({
       systemMessage: "Pre-push checks SKIPPED (SKIP_QA=1): pushing unchecked.",

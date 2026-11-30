@@ -18,12 +18,15 @@ import {
   writesApprovalFile,
   isGitPush,
   skipsQa,
+  pushesOutsideRoot,
   isLivePullOnly,
   themeFoldersDirty,
 } from "../scripts/qa/ship-gate.mjs";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
 
 test("rule 5: Claude never makes an approval, however it is spelled", () => {
   for (const cmd of [
@@ -162,6 +165,84 @@ test("rule 4: SKIP_QA=1 among env's or sudo's assignments skips the checks too",
     "env SKIP_QA=1 git fetch && git push",
     "env SKIP_QA=1 git push origin a && sudo git push origin b",
   ]) assert.equal(skipsQa(cmd), false, cmd);
+});
+
+const fwd = (p) => p.replace(/\\/g, "/");
+function twoRepos() {
+  const base = mkdtempSync(join(tmpdir(), "gate-cwd-"));
+  const root = join(base, "brand theme");
+  const other = join(base, "other repo");
+  mkdirSync(join(root, "sub", "dir"), { recursive: true });
+  mkdirSync(other);
+  return { base, root, other };
+}
+
+test("rule 4: a push made in another repo is not gated by this project's qa", () => {
+  const { root, other } = twoRepos();
+  const o = { root, cwd: root };
+  for (const cmd of [
+    `cd "${fwd(other)}" && git push -u origin x`,
+    `cd '${fwd(other)}' && git push`,
+    `cd "${fwd(other)}"; git push origin x`,
+    `cd ../"other repo" && git push`,
+    `cd .. && cd other\\ repo && git push`,
+    `git -C "${fwd(other)}" push origin x`,
+    `git -C .. -C "other repo" push`,
+    `cd "${fwd(other)}" && SKIP_QA=1 git push`,
+    `cd "${fwd(other)}" && git push 2>&1 | tail -5`,
+  ]) assert.equal(pushesOutsideRoot(cmd, o), true, cmd);
+  assert.equal(pushesOutsideRoot("git push", { root, cwd: other }), true, "session already in the other repo");
+  assert.equal(pushesOutsideRoot(`cd "${fwd(other)}" && git push`, { root }), true, "absolute path, no cwd");
+  assert.equal(pushesOutsideRoot(`git --no-pager -C "${fwd(other)}" push`, { root }), true, "absolute -C, no cwd");
+});
+
+test("rule 4: a push inside the project, or in a directory that cannot be placed, stays gated", () => {
+  const { base, root, other } = twoRepos();
+  const o = { root, cwd: root };
+  for (const cmd of [
+    "git push",
+    "cd sub/dir && git push",
+    `cd "${fwd(join(root, "sub", "dir"))}" && git push origin x`,
+    "git -C sub push",
+    `cd "${fwd(other)}" && cd "${fwd(root)}" && git push`,
+    `git -C "${fwd(other)}" push && git push`,
+    `(cd "${fwd(other)}") && git push`,
+    `cd "${fwd(other)}" || git push`,
+    'cd "$OTHER_REPO" && git push',
+    "cd ~/$REPO && git push",
+    "cd - && git push",
+    `cd "${fwd(join(base, "missing"))}" && git push`,
+    `git --git-dir="${fwd(other)}/.git" push`,
+    `GIT_DIR="${fwd(other)}/.git" git push`,
+    `env -C "${fwd(other)}" git push`,
+    `bash -c "cd '${fwd(other)}' && git push"`,
+    `cd "${fwd(other)}" && git status`,
+  ]) assert.equal(pushesOutsideRoot(cmd, o), false, cmd);
+  assert.equal(pushesOutsideRoot("cd .. && git push", o), false, "a folder holding the project");
+  const mono = mkdtempSync(join(tmpdir(), "gate-mono-"));
+  mkdirSync(join(mono, ".git"));
+  mkdirSync(join(mono, "theme"));
+  mkdirSync(join(mono, "docs"));
+  assert.equal(pushesOutsideRoot("cd ../docs && git push", { root: join(mono, "theme"), cwd: join(mono, "theme") }), false, "same repo as the project");
+  assert.equal(pushesOutsideRoot("git push", { root }), false, "no cwd: a plain push cannot be placed");
+  assert.equal(pushesOutsideRoot('cd "../other repo" && git push', { root }), false, "no cwd: a relative cd cannot be placed");
+  assert.equal(pushesOutsideRoot('git -C "../other repo" push', { root }), false, "no cwd: a relative -C cannot be placed");
+});
+
+test("rule 4: a Git Bash drive path (/c/...) is read as that drive", { skip: process.platform !== "win32" }, () => {
+  const { root, other } = twoRepos();
+  const bash = fwd(other).replace(/^([A-Za-z]):/, (_, d) => `/${d.toLowerCase()}`);
+  assert.equal(pushesOutsideRoot(`cd "${bash}" && git push`, { root, cwd: root }), true, bash);
+});
+
+test("rule 4 hook: a push in another repo goes through without running this project's qa", () => {
+  const { other } = twoRepos();
+  const gate = fileURLToPath(new URL("../scripts/qa/ship-gate.mjs", import.meta.url));
+  const payload = { cwd: dirname(dirname(gate)), tool_input: { command: `cd "${fwd(other)}" && git push -u origin x` } };
+  const r = spawnSync(process.execPath, [gate], { input: JSON.stringify(payload), encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stdout, /"deny"/);
+  assert.match(r.stdout, /outside this project/);
 });
 
 const GREEN = [{ name: "theme-check", conclusion: "SUCCESS" }];
