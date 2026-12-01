@@ -1,7 +1,8 @@
 // The one command that checks this repo: theme check, then every guard.
 //
 // A guard is any *.mjs in scripts/qa except this file, ship-gate.mjs (a hook,
-// not a guard) and anything *-walk.mjs (needs a browser or a live store, so it
+// not a guard), find-state-pages.mjs (reads the live store; deploy runs it),
+// and anything *-walk.mjs (needs a browser or a live store, so it
 // is run by hand). A guard fails by exiting non-zero and printing why.
 //
 // Nothing here ever reports a pass for a check that did not run. A missing
@@ -16,7 +17,7 @@ import { execCli, haveCli, repoPath, slashKeys } from "../platform.mjs";
 import { themeCheckFiles } from "../shopify-json.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const SKIP = new Set(["run-all.mjs", "ship-gate.mjs"]);
+const SKIP = new Set(["run-all.mjs", "ship-gate.mjs", "find-state-pages.mjs"]);
 const notRun = [];
 const failed = [];
 
