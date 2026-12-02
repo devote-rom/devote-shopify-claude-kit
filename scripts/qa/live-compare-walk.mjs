@@ -31,7 +31,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyCookies, onPasswordPage } from "./preview-session.mjs";
+import { applyCookies, ignoreLockedProfiles, onPasswordPage, settledRead } from "./preview-session.mjs";
 import { withPreview } from "./seo-walk.mjs";
 import { imagesDone, pagesToCheck, settle } from "./visual-walk.mjs";
 import { statusOk } from "./page-list.mjs";
@@ -290,10 +290,13 @@ async function load(browser, url, { cookies, masks, tryCss, width }) {
     if (res?.error || (res?.status && !statusOk(new URL(url).pathname, res.status()))) throw new Error(`${url} gave ${res.error || res.status()}`);
     if (onPasswordPage(page.url())) throw new Error(`${url}: the store password page came back, not the page (set .storefront-password or STOREFRONT_PASSWORD)`);
     await page.mouse.move(-10, -10).catch(() => {});
-    await page.evaluate(settle, masks, tryCss || "");
-    await page.waitForNetworkIdle({ idleTime: 700, timeout: 8000 }).catch(() => {});
-    await page.evaluate(imagesDone);
-    const raw = await page.evaluate(readPage);
+    const { data: raw, error } = await settledRead(() => page.url(), async () => {
+      await page.evaluate(settle, masks, tryCss || "");
+      await page.waitForNetworkIdle({ idleTime: 700, timeout: 8000 }).catch(() => {});
+      await page.evaluate(imagesDone);
+      return page.evaluate(readPage);
+    }, new URL(url).pathname);
+    if (error) throw new Error(error);
     raw.sections = raw.sections.map((s) => ({ type: sectionType(s.id, s.hint), text: s.text }));
     return summarise(raw);
   } finally { await page.close().catch(() => {}); }
@@ -322,6 +325,7 @@ async function main() {
   const jobs = pagesToCheck("LIVE_PAGES").filter((p) => !skip.some((k) => p.startsWith(k))).flatMap((page) => WIDTHS.map((width) => ({ page, width })));
   // three browsers with one tab each (live, preview, live again): headless Chrome renders only the
   // front tab, so scroll-triggered loading never runs in a second tab of the same browser
+  ignoreLockedProfiles();
   const browsers = await Promise.all([0, 1, 2].map(() => puppeteer.launch({ executablePath: chrome, headless: true, protocolTimeout: 120000 })));
   const results = [];
   try {
@@ -347,7 +351,7 @@ async function main() {
         console.log(`NOT CHECKED ${page} at ${width}px: ${e.message}`);
       }
     }
-  } finally { await Promise.all(browsers.map((b) => b.close())); }
+  } finally { await Promise.all(browsers.map((b) => b.close().catch(() => {}))); }
   mkdirSync(OUT, { recursive: true });
   writeFileSync(join(OUT, "report.md"), report(results, { live: LIVE, preview: PREVIEW }) + "\n");
   const fails = results.filter((r) => r.fails?.length).length, unchecked = results.filter((r) => r.error).length;

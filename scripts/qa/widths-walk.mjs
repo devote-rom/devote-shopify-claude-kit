@@ -18,7 +18,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyCookies, onPasswordPage } from "./preview-session.mjs";
+import { applyCookies, ignoreLockedProfiles, onPasswordPage, settledRead } from "./preview-session.mjs";
 import { withPreview } from "./seo-walk.mjs";
 import { isMain } from "../platform.mjs";
 import { pageList, statusOk } from "./page-list.mjs";
@@ -431,20 +431,29 @@ async function main() {
   const { Launcher } = await import("chrome-launcher");
   const chrome = Launcher.getInstallations()[0];
   if (!chrome) { console.log("NOT CHECKED: no Chrome found on this machine."); process.exit(1); }
-  const browser = await puppeteer.launch({ executablePath: chrome, headless: true });
+  ignoreLockedProfiles();
+  let browser = await puppeteer.launch({ executablePath: chrome, headless: true });
   const cfg = widthsConfig();
   let fails = 0, unchecked = 0;
   try {
     for (const path of pagesToCheck()) {
-      const page = await browser.newPage();
-      await applyCookies(page, base.toString());
+      let page;
+      try {
+        if (!browser.connected) browser = await puppeteer.launch({ executablePath: chrome, headless: true });
+        page = await browser.newPage();
+        await applyCookies(page, base.toString());
+      } catch (e) { unchecked += WIDTHS.length; console.log(`NOT CHECKED ${path}: ${e.message}`); continue; }
       const found = {};
+      let read = 0;
       for (const w of WIDTHS) {
-        await page.setViewport({ width: w, height: 900, deviceScaleFactor: 1 });
-        const res = await pacedGoto(page, withPreview(path, base), { waitUntil: "load", timeout: 90000 }).catch((e) => ({ error: e.message }));
+        const res = await page.setViewport({ width: w, height: 900, deviceScaleFactor: 1 })
+          .then(() => pacedGoto(page, withPreview(path, base), { waitUntil: "load", timeout: 90000 })).catch((e) => ({ error: e.message }));
         if (res?.error || (res && res.status && !statusOk(path, res.status()))) { unchecked++; console.log(`NOT CHECKED ${path} at ${w}px: ${res.error || res.status()}`); continue; }
         if (onPasswordPage(page.url())) { unchecked++; console.log(`NOT CHECKED ${path} at ${w}px: the store password page came back, not the page (set .storefront-password or STOREFRONT_PASSWORD)`); continue; }
-        for (const msg of await pageFindings((fn, ...args) => page.evaluate(fn, ...args), cfg)) (found[msg] ||= []).push(w);
+        const { data, error } = await settledRead(() => page.url(), () => pageFindings((fn, ...args) => page.evaluate(fn, ...args), cfg), path);
+        if (error) { unchecked++; console.log(`NOT CHECKED ${path} at ${w}px: ${error}`); continue; }
+        read++;
+        for (const msg of data) (found[msg] ||= []).push(w);
         if (process.env.WIDTH_SHOTS) {
           const { mkdirSync } = await import("node:fs");
           mkdirSync(process.env.WIDTH_SHOTS, { recursive: true });
@@ -454,10 +463,10 @@ async function main() {
       }
       const bad = Object.entries(found);
       fails += bad.length;
-      console.log(bad.length ? `FAIL ${path}\n${bad.map(([l, ws]) => `     ${l} at ${ws.join(", ")}px`).join("\n")}` : `ok   ${path}`);
-      await page.close();
+      if (read) console.log(bad.length ? `FAIL ${path}\n${bad.map(([l, ws]) => `     ${l} at ${ws.join(", ")}px`).join("\n")}` : `ok   ${path}${read < WIDTHS.length ? ` (at the ${read} of ${WIDTHS.length} widths that could be read)` : ""}`);
+      await page.close().catch(() => {});
     }
-  } finally { await browser.close(); }
+  } finally { await browser.close().catch(() => {}); }
   console.log(`\n${fails} FAIL, ${unchecked} not checked (${WIDTHS.length} widths from ${WIDTHS[0]}px to ${WIDTHS.at(-1)}px).`);
   process.exit(fails || unchecked ? 1 : 0);
 }

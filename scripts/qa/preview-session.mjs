@@ -71,6 +71,54 @@ export function onPasswordPage(url) {
   try { return /^\/password\/?$/.test(new URL(String(url)).pathname); } catch { return false; }
 }
 
+/**
+ * True when the store's login page came back instead of the page asked for. A login-gated store loads
+ * the page and then sends a guest to login with JavaScript, so a walk that reads after that would
+ * measure the login page under the other page's name (a B2B store, Dec 2026).
+ */
+export function onLoginPage(url, asked = "/") {
+  if (/(^|\/)account(\/|$|\?)/.test(String(asked))) return false;
+  try {
+    const u = new URL(String(url));
+    return /(^|\/)account\/login\/?$/.test(u.pathname) || /(^|\/)customer_authentication\//.test(u.pathname) || (u.hostname === "shopify.com" && /\/(auth|account)/.test(u.pathname));
+  } catch { return false; }
+}
+
+const NAVIGATED = /Execution context was destroyed|Cannot find context with specified id|detached Frame/i;
+
+/**
+ * Reads a page that may navigate while it is read. Returns { data }, or { error } saying why the page
+ * is NOT CHECKED: the login page came back, the page went somewhere else, or the read failed. A read
+ * broken by a navigation is tried once more, and only if the page is still the same one.
+ * at() gives the page's URL now; read() does the reading; asked is the path the walk wanted.
+ */
+export async function settledRead(at, read, asked, { waitMs = 3000 } = {}) {
+  const path = () => { try { return new URL(at()).pathname; } catch { return ""; } };
+  const start = path();
+  for (let again = true; ; again = false) {
+    let data, err = null;
+    try { data = await read(); } catch (e) { err = e; }
+    if (err && !NAVIGATED.test(err.message)) return { error: err.message };
+    if (err) await new Promise((ok) => setTimeout(ok, waitMs));
+    if (onLoginPage(at(), asked)) return { error: "the store's login page came back, not the page (the store is open to logged-in customers only)" };
+    if (path() !== start) return { error: `the page went to ${path()} while it was read` };
+    if (!err) return { data };
+    if (!again) return { error: `the page kept navigating while it was read: ${err.message}` };
+  }
+}
+
+/**
+ * On Windows, when a browser dies, puppeteer deletes its temporary profile from an exit event while
+ * the files are still locked. That rejection belongs to no call, so no catch reaches it, and it ended
+ * the walk with a stack and no result (Dec 2026). Only that error is let go; any other still ends the run.
+ */
+export function ignoreLockedProfiles() {
+  process.on("unhandledRejection", (e) => {
+    if (["EBUSY", "EPERM", "ENOTEMPTY"].includes(e?.code) && /puppeteer_dev_(chrome|firefox)_profile-/.test(String(e.path))) return;
+    throw e;
+  });
+}
+
 export function cookieHeader() {
   return process.env.PREVIEW_COOKIE || "";
 }
