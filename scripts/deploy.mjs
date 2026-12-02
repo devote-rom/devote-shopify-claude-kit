@@ -291,15 +291,14 @@ if (process.env.SKIP_QA === "1") {
   }
 }
 
-// 3. Theme matches the baseline: push code. .shopifyignore keeps editor files out of it.
-const ignore = readFileSync(join(ROOT, ".shopifyignore"), "utf8");
-for (const g of ["templates/*.json", "config/settings_data.json", "sections/*.json", "locales/*.json"]) {
-  if (!ignore.includes(g)) { console.log(`.shopifyignore must list ${g}. Stopping before a push that could carry editor files.`); process.exit(1); }
-}
+// 3. Theme matches the baseline: push code. The push names every editor glob with --ignore itself,
+// so editor files stay out whether or not the repo has a .shopifyignore, or one that lists them.
+// A brand may park .shopifyignore (one did: it hides templates from Live Sync pulls and
+// theme share), and deploy then died with ENOENT before pushing anything (Rom, 30 Nov 2026).
 // The theme is about to change, so any earlier QA pass no longer describes it (scripts/qa-pass.mjs).
 clearQaPass();
 const PUSHED_HASH = codeHash();
-pushChecked(["theme", "push", "--store", STORE, "--theme", THEME, "--nodelete"], { cwd: ROOT });
+pushChecked(["theme", "push", "--store", STORE, "--theme", THEME, "--nodelete", ...EDITOR_GLOBS.flatMap((g) => ["--ignore", g])], { cwd: ROOT });
 console.log("Code pushed. Editor-owned files were not sent.");
 // Every deploy ends with the link a person opens to check the work (Marcel, 21 Oct 2026: "anytime
 // you've done work on staging, you provide a link for the person to review it"). Printed on every
