@@ -2,7 +2,8 @@
 // Run with: npm test
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { cookiesFrom, mergeCookies, onPasswordPage, servesShopify, unlock, walkTarget } from "../scripts/qa/preview-session.mjs";
+import { spawnSync } from "node:child_process";
+import { cookiesFrom, mergeCookies, onLoginPage, onPasswordPage, servesShopify, settledRead, unlock, walkTarget } from "../scripts/qa/preview-session.mjs";
 
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
@@ -116,4 +117,70 @@ test("onPasswordPage: the storefront password page is never a page that was chec
   assert.equal(onPasswordPage("https://some-store.example/password?x=1"), true);
   assert.equal(onPasswordPage("https://some-store.example/pages/password-reset"), false);
   assert.equal(onPasswordPage("https://some-store.example/"), false);
+});
+
+test("onLoginPage: the login page standing in for another page, never an account page that was asked for", () => {
+  const L = "https://example.com/account/login";
+  assert.equal(onLoginPage(L, "/collections"), true);
+  assert.equal(onLoginPage("https://example.com/en-au/account/login?return_url=%2F", "/"), true);
+  assert.equal(onLoginPage("https://example.com/customer_authentication/redirect", "/cart"), true);
+  assert.equal(onLoginPage(L, "/account/login"), false);
+  assert.equal(onLoginPage(L, "/account"), false);
+  assert.equal(onLoginPage("https://example.com/collections", "/collections"), false);
+  assert.equal(onLoginPage("https://example.com/pages/account/login-help", "/"), false);
+  assert.equal(onLoginPage("not a url", "/"), false);
+});
+
+// A fake page: each read takes the next step, { go: url } to navigate first, { fail: message } to throw.
+function fakePage(url, steps) {
+  let now = url;
+  const at = () => now;
+  const read = async () => {
+    const s = steps.shift() || {};
+    if (s.go) now = s.go;
+    if (s.fail) throw new Error(s.fail);
+    return "read";
+  };
+  return { at, read, left: () => steps.length };
+}
+const DESTROYED = "Execution context was destroyed, most likely because of a navigation.";
+const settled = (p, asked) => settledRead(p.at, p.read, asked, { waitMs: 1 });
+
+test("settledRead: a guest sent to login is not checked, whether the read broke or not", async () => {
+  const login = "https://example.com/account/login";
+  assert.match((await settled(fakePage("https://example.com/cart", [{ go: login, fail: DESTROYED }]), "/cart")).error, /login page came back/);
+  assert.match((await settled(fakePage("https://example.com/cart", [{ go: login }]), "/cart")).error, /login page came back/);
+  assert.match((await settled(fakePage(login, []), "/")).error, /login page came back/, "already there before the read");
+  assert.deepEqual(await settled(fakePage(login, []), "/account/login"), { data: "read" });
+});
+
+test("settledRead: a page that reloads itself is read again, once", async () => {
+  const u = "https://example.com/cart";
+  assert.deepEqual(await settled(fakePage(u, [{ fail: DESTROYED }]), "/cart"), { data: "read" });
+  const p = fakePage(u, [{ fail: DESTROYED }, { fail: DESTROYED }, {}]);
+  assert.match((await settled(p, "/cart")).error, /kept navigating/);
+  assert.equal(p.left(), 1, "never a third read");
+});
+
+test("settledRead: a page that goes elsewhere, or fails for another reason, is not checked", async () => {
+  const u = "https://example.com/cart";
+  assert.match((await settled(fakePage(u, [{ go: "https://example.com/pages/other", fail: DESTROYED }]), "/cart")).error, /went to \/pages\/other/);
+  const p = fakePage(u, [{ fail: "boom" }, {}]);
+  assert.equal((await settled(p, "/cart")).error, "boom");
+  assert.equal(p.left(), 1, "not tried again");
+  assert.deepEqual(await settled(fakePage("https://example.com/en-au/cart", []), "/cart"), { data: "read" }, "a redirect before the read is not a failure");
+});
+
+test("a locked browser profile does not end the run; any other error still does", () => {
+  const mod = new URL("../scripts/qa/preview-session.mjs", import.meta.url).href;
+  const run = (code, path) => spawnSync(process.execPath, ["--input-type=module", "-e",
+    `import { ignoreLockedProfiles } from ${JSON.stringify(mod)}; ignoreLockedProfiles();
+     Promise.reject(Object.assign(new Error("x"), { code: ${JSON.stringify(code)}, path: ${JSON.stringify(path)} }));
+     setTimeout(() => console.log("carried on"), 50);`], { encoding: "utf8" });
+  const ok = run("EBUSY", "D:\\tmp\\puppeteer_dev_chrome_profile-abc\\lockfile");
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /carried on/);
+  assert.equal(run("EPERM", "/tmp/puppeteer_dev_firefox_profile-abc/x.sqlite").status, 0);
+  assert.notEqual(run("EBUSY", "D:\\tmp\\other\\lockfile").status, 0);
+  assert.notEqual(run("ENOENT", "/tmp/puppeteer_dev_chrome_profile-abc/lockfile").status, 0);
 });

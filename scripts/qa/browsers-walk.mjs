@@ -40,7 +40,7 @@ import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { cookieHeader, onPasswordPage } from "./preview-session.mjs";
+import { cookieHeader, ignoreLockedProfiles, onPasswordPage, settledRead } from "./preview-session.mjs";
 import { withPreview } from "./seo-walk.mjs";
 import { imagesDone, pagesToCheck, settle } from "./visual-walk.mjs";
 import { pageFindings, widthsConfig } from "./widths-walk.mjs";
@@ -336,7 +336,7 @@ async function puppeteerLoad(browser, url, s, { emulate = true } = {}) {
     const res = await pacedGoto(page, url, { waitUntil: "load", timeout: 90000 }).catch((e) => ({ error: e.message }));
     return {
       status: res?.status?.() ?? (res?.error ? 0 : 200), error: res?.error, url: page.url(),
-      evaluate: runner(page),
+      at: () => page.url(), evaluate: runner(page),
       idle: () => page.waitForNetworkIdle({ idleTime: 700, timeout: 8000 }).catch(() => {}),
       shot: (h) => page.screenshot({ clip: { x: 0, y: 0, width: s.width, height: h }, captureBeyondViewport: true }),
       close,
@@ -377,7 +377,7 @@ export const DRIVERS = {
         const res = await pacedGoto(page, url, { waitUntil: "load", timeout: 90000 }).catch((e) => ({ error: e.message }));
         return {
           status: res?.status?.() ?? (res?.error ? 0 : 200), error: res?.error, url: page.url(),
-          evaluate: runner(page),
+          at: () => page.url(), evaluate: runner(page),
           idle: () => page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {}),
           shot: (h) => page.screenshot({ clip: { x: 0, y: 0, width: page.viewportSize().width, height: h }, fullPage: true, scale: "css" }),
           close: () => ctx.close().catch(() => {}),
@@ -472,13 +472,16 @@ async function read(driver, url, s, row, cfg) {
   try {
     const problem = loadProblem(p);
     if (problem) return { error: problem };
-    await p.evaluate(settle, [], "");
-    await p.idle();
-    await p.evaluate(imagesDone);
-    const boxes = await p.evaluate(layoutBoxes);
-    const shot = await p.shot(Math.min(MAX_SHOT, boxes.height)).catch(() => null);
-    const findings = await pageFindings(p.evaluate, cfg);
-    return { ...boxes, findings, shot };
+    const { data, error } = await settledRead(p.at, async () => {
+      await p.evaluate(settle, [], "");
+      await p.idle();
+      await p.evaluate(imagesDone);
+      const boxes = await p.evaluate(layoutBoxes);
+      const shot = await p.shot(Math.min(MAX_SHOT, boxes.height)).catch(() => null);
+      const findings = await pageFindings(p.evaluate, cfg);
+      return { ...boxes, findings, shot };
+    }, new URL(url).pathname);
+    return error ? { error } : data;
   } finally { await p.close(); }
 }
 
@@ -547,6 +550,7 @@ async function main() {
   // one page per type only, to keep the number of loads down (scripts/qa/pace.mjs)
   const pages = pageList("BROWSERS_PAGES", { states: false });
   const results = [];
+  ignoreLockedProfiles();
   let chrome;
   try { chrome = await DRIVERS.chrome(); }
   catch (e) { console.log(`NOT CHECKED: Chrome, the reference, did not start: ${e.message}`); process.exit(1); }

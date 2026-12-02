@@ -20,7 +20,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyCookies, onPasswordPage } from "./preview-session.mjs";
+import { applyCookies, ignoreLockedProfiles, onLoginPage, onPasswordPage } from "./preview-session.mjs";
 import { isMain } from "../platform.mjs";
 import { pageTypeOf, withPreview } from "./seo-walk.mjs";
 import { pageList, statusOk } from "./page-list.mjs";
@@ -119,6 +119,7 @@ async function main() {
   }
   const chrome = Launcher.getInstallations()[0];
   if (!chrome) { console.log("NOT CHECKED: no Chrome found on this machine."); process.exit(1); }
+  ignoreLockedProfiles();
   const browser = await puppeteer.launch({ executablePath: chrome, headless: true });
   const page = await browser.newPage();
   await applyCookies(page, base.toString());
@@ -131,8 +132,8 @@ async function main() {
     if (/FILL-IN/.test(path)) { notChecked.push(`${path}: fill in a real URL in design/seo-pages.json`); continue; }
     let summary = {};
     for (const [label, width, height] of WIDTHS) {
-      await page.setViewport({ width, height });
-      const res = await pacedGoto(page, withPreview(path, base), { waitUntil: "load", timeout: 90000 }).catch((e) => ({ error: e.message }));
+      const res = await page.setViewport({ width, height })
+        .then(() => pacedGoto(page, withPreview(path, base), { waitUntil: "load", timeout: 90000 })).catch((e) => ({ error: e.message }));
       if (!res || res.error || !statusOk(path, res.status())) { notChecked.push(`${path} (${label}): ${res?.error || `returned ${res?.status?.()}`}`); summary = null; break; }
       if (onPasswordPage(page.url())) { notChecked.push(`${path} (${label}): the store password page came back, not the page (set .storefront-password or STOREFRONT_PASSWORD)`); summary = null; break; }
       await new Promise((ok) => setTimeout(ok, 1000)); // app widgets that render after load
@@ -144,11 +145,12 @@ async function main() {
         return r.violations.map((v) => ({ id: v.id, impact: v.impact, help: v.help, nodes: v.nodes.map((n) => ({ target: n.target, contrast: (n.any || []).map((c) => c.data?.contrastRatio).find((r) => typeof r === "number") })) }));
       }, axeSource, TAGS).catch((e) => ({ error: e.message }));
       if (violations.error) { notChecked.push(`${path} (${label}): axe did not run (${violations.error})`); summary = null; break; }
+      if (onLoginPage(page.url(), path)) { notChecked.push(`${path} (${label}): the store's login page came back, not the page (the store is open to logged-in customers only)`); summary = null; break; }
       summary = merge(summary, summarise(violations));
     }
     if (summary) results[path] = summary;
   }
-  await browser.close();
+  await browser.close().catch(() => {});
 
   if (writeBaseline) {
     const out = {};

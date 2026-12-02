@@ -30,10 +30,10 @@
 // Exit 2: everything loaded, and some pictures changed or have no baseline. Not a failure of the
 // build, but a person has to look: the list goes to parity/visual/pending.json, and npm run approve
 // asks the approver to confirm they looked before it makes them the baseline (scripts/qa-pass.mjs).
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyCookies, onPasswordPage } from "./preview-session.mjs";
+import { applyCookies, ignoreLockedProfiles, onPasswordPage, settledRead } from "./preview-session.mjs";
 import { pageList, statusOk } from "./page-list.mjs";
 import { isMain } from "../platform.mjs";
 import { pacedGoto, pacedFetch } from "./pace.mjs";
@@ -169,7 +169,9 @@ async function main() {
   // Four browsers with one tab each, never four tabs in one browser: headless Chrome renders only
   // the front tab, so scroll-triggered loading (IntersectionObserver) never runs in the others and
   // the walk reports changes the site does not have.
-  const browsers = await Promise.all(Array.from({ length: 4 }, () => puppeteer.launch({ executablePath: chrome, headless: true, protocolTimeout: 120000 })));
+  ignoreLockedProfiles();
+  const launch = () => puppeteer.launch({ executablePath: chrome, headless: true, protocolTimeout: 120000 });
+  const browsers = await Promise.all(Array.from({ length: 4 }, launch));
   let changed = 0, missing = 0, unchecked = 0;
   const pending = [];
   const skip = cfg.skip || [];
@@ -178,8 +180,9 @@ async function main() {
   const lines = new Array(jobs.length);
   async function one({ path, w }, browser) {
     const name = slug(path, w);
-    const page = await browser.newPage();
+    let page;
     try {
+      page = await browser.newPage();
       await page.setViewport({ width: w, height: 900, deviceScaleFactor: 1 });
       // Infinite scroll would add a second page of results while the walk scrolls, so a later
       // page of a list is never fetched: the same first page is compared every time.
@@ -196,11 +199,13 @@ async function main() {
       // turns solid, so park it off the page
       await page.mouse.move(-10, -10).catch(() => {});
       const pageMasks = [...masks, ...Object.entries(cfg.maskOn || {}).filter(([k]) => path.startsWith(k)).flatMap(([, v]) => v)];
+      const cur = join(OUT, `${name}.png`);
+      const { data: photos, error } = await settledRead(() => page.url(), async () => {
       await page.evaluate(settle, pageMasks, process.env.VISUAL_TRY_CSS || "");
       for (const [has, wait] of Object.entries(cfg.ready || {})) {
         if (!(await page.$(has))) continue;
         const ok = await page.waitForSelector(wait, { timeout: 30000 }).then(() => true, () => false);
-        if (!ok) { unchecked++; return `NOT CHECKED ${path} at ${w}px: ${wait} never appeared, so the page was not finished loading`; }
+        if (!ok) throw new Error(`${wait} never appeared, so the page was not finished loading`);
       }
       // Rows and sections fetched after load (recommendations, an embedded quiz) arrive late. Some
       // pages never go fully quiet (video players, review widgets), so the wait is short and capped.
@@ -210,10 +215,12 @@ async function main() {
       const h = Math.min(MAX_HEIGHT, await page.evaluate(() => document.documentElement.scrollHeight));
       // where the photos are: a photo fetched at another size resamples a little differently on
       // every load, so photo areas are compared loosely and everything else (icons, text, layout) strictly
-      const photos = await page.evaluate(() => [...document.querySelectorAll("img, video, picture")].map((e) => e.getBoundingClientRect())
+      const boxes = await page.evaluate(() => [...document.querySelectorAll("img, video, picture")].map((e) => e.getBoundingClientRect())
         .filter((r) => r.width > 24 && r.height > 24).map((r) => [Math.floor(r.left + scrollX), Math.floor(r.top + scrollY), Math.ceil(r.right + scrollX), Math.ceil(r.bottom + scrollY)]));
-      const cur = join(OUT, `${name}.png`);
       await page.screenshot({ path: cur, clip: { x: 0, y: 0, width: w, height: h }, captureBeyondViewport: true });
+      return boxes;
+      }, path);
+      if (error) { unchecked++; rmSync(cur, { force: true }); return `NOT CHECKED ${path} at ${w}px: ${error}`; }
       const ref = join(BASE, `${name}.png`);
       if (approve) { copyFileSync(cur, ref); return `approved ${path} at ${w}px`; }
       if (!existsSync(ref)) { missing++; pending.push(name); return `NO BASELINE ${path} at ${w}px: look at parity/visual/${name}.png, then npm run visual -- --approve`; }
@@ -243,15 +250,22 @@ async function main() {
       return `CHANGED ${path} at ${w}px: ${found.length} area${found.length === 1 ? "" : "s"}${where ? ` (${where})` : ""}${grew ? `, page ${grew > 0 ? "taller" : "shorter"} by ${Math.abs(grew)}px` : ""}\n        look: parity/visual/${name}.diff.png (red = changed) beside parity/visual/${name}.png`;
     } catch (e) {
       unchecked++; return `NOT CHECKED ${path} at ${w}px: ${e.message}`;
-    } finally { await page.close().catch(() => {}); }
+    } finally { await page?.close().catch(() => {}); }
   }
   try {
     // four browsers at once: one page's four widths load together
     let next = 0;
-    await Promise.all(browsers.map(async (browser) => {
-      while (next < jobs.length) { const i = next++; lines[i] = await one(jobs[i], browser); console.log(lines[i]); }
+    await Promise.all(browsers.map(async (_, n) => {
+      while (next < jobs.length) {
+        const i = next++;
+        try {
+          if (!browsers[n].connected) browsers[n] = await launch();
+          lines[i] = await one(jobs[i], browsers[n]);
+        } catch (e) { unchecked++; lines[i] = `NOT CHECKED ${jobs[i].path} at ${jobs[i].w}px: ${e.message}`; }
+        console.log(lines[i]);
+      }
     }));
-  } finally { await Promise.all(browsers.map((b) => b.close())); }
+  } finally { await Promise.all(browsers.map((b) => b.close().catch(() => {}))); }
   if (approve) { console.log("\nApproved. These are now what the next run compares against."); process.exit(unchecked ? 1 : 0); }
   console.log(`\n${changed} CHANGED, ${missing} with no baseline, ${unchecked} not checked. Open every marked picture: approve only when each change was meant (npm run visual -- --approve).`);
   writeFileSync(join(OUT, "pending.json"), JSON.stringify({ at: new Date().toISOString(), shots: pending.sort() }, null, 2) + "\n");
