@@ -196,7 +196,9 @@ vendor the live theme tests, and finds text the live theme shows on some product
 `npm run a11y` runs axe-core against WCAG 2.2 A and AA on every page in `design/seo-pages.json`,
 at 390px and 1440px. Critical and serious problems fail the deploy; moderate and minor ones go
 in the handover report. An older theme that arrives with problems gets a baseline
-(`npm run a11y -- --write-baseline`, commit `scripts/qa/a11y-baseline.json`): its counts may only
+(`npm run a11y -- --write-baseline`, commit `scripts/qa/a11y-baseline.json`). Where the colours are the
+client's brand, `design/a11y.json` with `{"contrast": "brand"}` makes contrast of 3:1 or more a WARN;
+below 3:1 still fails. A baseline's counts may only
 fall, and a rule that was clean stays clean. Fix the class, not the element: a missing button
 name on one product card is missing on every card that snippet draws. Axe cannot judge
 everything (focus order, whether alt text is accurate, keyboard traps in a custom drawer), so
@@ -283,6 +285,7 @@ npm run deploy                        # the only push to the preview: QA, push, 
 npm run deploy -- --skip-walks        # while matching the design; never the deploy before a report
 npm run deploy -- --small --page /x   # fast lane: a copy fix or a few lines in one file, checks that page only
 shopify theme pull --live             # Live Sync: allowed when the theme folders have nothing uncommitted
+npm run live-sync -- --store <store>  # the same Live Sync with templates, settings and locales, which .shopifyignore keeps out of a pull into the repo
 npm run approve -- --by "Name"        # a PERSON, in their own terminal, after checking the review link and any changed pictures
 npm run release                       # approved code onto the live theme, same theme id
 ```

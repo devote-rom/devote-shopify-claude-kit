@@ -115,7 +115,10 @@ export function themeSignals(files) {
     scan(/\b(?:product|item|card_product|prod|p)(?:\.product)?\.type\s*(?:==|!=|contains)\s*['"]([^'"]+)['"]/g, (m) => `type:${m[1]}`);
     scan(/\b(?:product|item|card_product|prod|p)(?:\.product)?\.vendor\s*(?:==|!=|contains)\s*['"]([^'"]+)['"]/g, (m) => `vendor:${m[1]}`);
     scan(/\b(product|collection|page|blog|article)\.handle\s*(?:==|!=|contains)\s*['"]([^'"]+)['"]/g, (m) => `handle:${m[1]}/${m[2]}`);
-    scan(/\btemplate\.suffix\s*(==|!=|contains)\s*['"]([^'"]+)['"]/g, (m) => `template:*.${m[1] === "contains" ? `*${m[2]}*` : m[2]}`);
+    // `template.suffix != 'x'` runs on every template but x, so it names a template only when x exists
+    // (an app's `!= 'blank'` failed a deploy as a missing "*.blank", Dec 2026).
+    const hasSuffix = (x) => Object.keys(files).some((f) => new RegExp(`^templates/(?:.*/)?[^/.]+\\.${esc(x)}\\.(json|liquid)$`).test(f));
+    scan(/\btemplate\.suffix\s*(==|!=|contains)\s*['"]([^'"]+)['"]/g, (m) => (m[1] === "!=" && !hasSuffix(m[2]) ? null : `template:*.${m[1] === "contains" ? `*${m[2]}*` : m[2]}`));
     scan(/\bmetafields\.([a-z0-9_-]+)\.([a-z0-9_-]+)/gi, (m) => `metafield:${m[1]}.${m[2]}`);
     scan(/\bmetafields\[\s*['"]([^'"]+)['"]\s*\]\s*\[\s*['"]([^'"]+)['"]\s*\]/g, (m) => `metafield:${m[1]}.${m[2]}`);
     scan(/\bmetaobjects\.([a-z0-9_-]+)/gi, (m) => (/^(values|size|first|last)$/.test(m[1]) ? null : `metaobject:${m[1]}`));

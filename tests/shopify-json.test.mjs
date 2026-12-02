@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { kitOwns } from "../scripts/kit-files.mjs";
 import { cliJson, executeData, pushResult, themeCheckFiles, themeList } from "../scripts/shopify-json.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -70,12 +71,12 @@ test("cliJson takes the last document after one-line progress events", () => {
 });
 
 test("guard: no kit script parses Shopify CLI JSON output by hand", () => {
-  const files = [];
+  const files = [], owns = kitOwns(ROOT);
   const walk = (d) => {
     for (const e of readdirSync(join(ROOT, d), { withFileTypes: true })) {
       const rel = `${d}/${e.name}`;
       if (e.isDirectory()) walk(rel);
-      else if (rel.endsWith(".mjs") && rel !== "scripts/shopify-json.mjs") files.push(rel);
+      else if (rel.endsWith(".mjs") && rel !== "scripts/shopify-json.mjs" && owns(rel)) files.push(rel);
     }
   };
   walk("scripts");

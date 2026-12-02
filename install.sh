@@ -75,6 +75,10 @@ mkdir -p design reviews
 for f in "$KIT"/scripts/*.mjs "$KIT"/scripts/*.py "$KIT"/scripts/qa/*.mjs; do
   cp "$f" "${f#"$KIT"/}"
 done
+# what the kit put in scripts/, so its tests leave other tools' scripts alone (scripts/kit-files.mjs)
+for f in "$KIT"/scripts/*.mjs "$KIT"/scripts/*.py "$KIT"/scripts/qa/*.mjs; do
+  echo "${f#"$KIT"/}"
+done > .devote-kit-files
 for f in "$KIT"/tests/*.test.mjs; do
   case "$(basename "$f")" in
     find-store.test.mjs|install-retired.test.mjs|install-ignores.test.mjs) ;; # test the kit's own new-brand helper and installer, which brand repos do not have

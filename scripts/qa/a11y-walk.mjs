@@ -13,6 +13,8 @@
 // Older themes arrive with problems of their own: `npm run a11y -- --write-baseline` records the
 // count per page type and rule in scripts/qa/a11y-baseline.json, and after that a FAIL is only a
 // count that went up. The backlog may only fall.
+// A brand's own colours are the client's: design/a11y.json {"contrast": "brand"} makes colour contrast
+// of 3:1 or more a WARN. Below 3:1, or a ratio axe could not give, still FAILs.
 // A page that could not be loaded or checked is NOT CHECKED and exits 1: it is never a pass.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -27,9 +29,12 @@ import { pacedGoto, pacedFetch } from "./pace.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const BASELINE = join(ROOT, "scripts", "qa", "a11y-baseline.json");
+const OPTIONS = join(ROOT, "design", "a11y.json");
 export const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 export const WIDTHS = [["phone", 390, 844], ["desktop", 1440, 900]];
 const BLOCKING = new Set(["critical", "serious"]);
+const BRAND_CONTRAST_FLOOR = 3;
+const LOW_CONTRAST = "color-contrast-below-3";
 
 // ------------------------------------------------------------------------------ pure functions
 
@@ -40,15 +45,28 @@ export function summarise(violations) {
     const prev = out[v.id];
     const nodes = (prev?.nodes || 0) + v.nodes.length;
     out[v.id] = { impact: v.impact || prev?.impact || "minor", nodes, help: v.help, sample: prev?.sample || v.nodes[0]?.target?.join(" ") || "" };
+    if (v.id === "color-contrast") {
+      const low = v.nodes.filter((n) => !(n.contrast >= BRAND_CONTRAST_FLOOR));
+      out[v.id].low = (prev?.low || 0) + low.length;
+      out[v.id].lowSample = prev?.lowSample || low[0]?.target?.join(" ") || "";
+    }
   }
   return out;
 }
 
 // Judge one page type's summary against its baseline ({ ruleId: count }).
 // A blocking rule above its baseline is a FAIL; anything else that is present is a WARN.
-export function judge(summary, baseline = {}) {
+// With contrast "brand", only the contrast below 3:1 can FAIL, against its own baseline.
+export function judge(summary, baseline = {}, { contrast } = {}) {
   const issues = [];
   for (const [rule, s] of Object.entries(summary)) {
+    if (rule === "color-contrast" && contrast === "brand") {
+      const low = s.low || 0, allowedLow = baseline[LOW_CONTRAST] || 0;
+      if (low > allowedLow) issues.push({ level: "FAIL", rule, msg: `${s.impact}: below 3:1 (${low} element${low === 1 ? "" : "s"}${allowedLow ? `, baseline ${allowedLow}` : ""}) e.g. ${s.lowSample}` });
+      else if (low) issues.push({ level: "WARN", rule, msg: `${s.impact}: below 3:1 (${low}), within baseline ${allowedLow}` });
+      if (s.nodes - low > 0) issues.push({ level: "WARN", rule, msg: `${s.impact}: brand colours at 3:1 or more (${s.nodes - low})` });
+      continue;
+    }
     const allowed = baseline[rule] || 0;
     if (BLOCKING.has(s.impact) && s.nodes > allowed) {
       issues.push({ level: "FAIL", rule, msg: `${s.impact}: ${s.help} (${s.nodes} element${s.nodes === 1 ? "" : "s"}${allowed ? `, baseline ${allowed}` : ""}) e.g. ${s.sample}` });
@@ -62,7 +80,12 @@ export function judge(summary, baseline = {}) {
 // Merge the phone and desktop summaries for a page: the worse count of each rule counts.
 export function merge(a, b) {
   const out = { ...a };
-  for (const [rule, s] of Object.entries(b)) if (!out[rule] || s.nodes > out[rule].nodes) out[rule] = s;
+  for (const [rule, s] of Object.entries(b)) {
+    const prev = out[rule];
+    const worse = !prev || s.nodes > prev.nodes ? s : prev;
+    const lowest = !prev || (s.low || 0) > (prev.low || 0) ? s : prev;
+    out[rule] = s.low === undefined ? worse : { ...worse, low: lowest.low, lowSample: lowest.lowSample };
+  }
   return out;
 }
 
@@ -100,6 +123,7 @@ async function main() {
   const page = await browser.newPage();
   await applyCookies(page, base.toString());
 
+  const options = existsSync(OPTIONS) ? JSON.parse(readFileSync(OPTIONS, "utf8")) : {};
   const baseline = existsSync(BASELINE) ? JSON.parse(readFileSync(BASELINE, "utf8")) : {};
   const notChecked = [];
   const results = {};
@@ -117,7 +141,7 @@ async function main() {
         document.querySelectorAll('#preview-bar-iframe, #PBarNextFrameWrapper, [id^="PBar"], iframe[src*="preview_bar"]').forEach((e) => e.remove());
         if (!window.axe) (0, eval)(src);
         const r = await window.axe.run(document, { runOnly: { type: "tag", values: tags }, resultTypes: ["violations"] });
-        return r.violations.map((v) => ({ id: v.id, impact: v.impact, help: v.help, nodes: v.nodes.map((n) => ({ target: n.target })) }));
+        return r.violations.map((v) => ({ id: v.id, impact: v.impact, help: v.help, nodes: v.nodes.map((n) => ({ target: n.target, contrast: (n.any || []).map((c) => c.data?.contrastRatio).find((r) => typeof r === "number") })) }));
       }, axeSource, TAGS).catch((e) => ({ error: e.message }));
       if (violations.error) { notChecked.push(`${path} (${label}): axe did not run (${violations.error})`); summary = null; break; }
       summary = merge(summary, summarise(violations));
@@ -131,7 +155,10 @@ async function main() {
     for (const [path, s] of Object.entries(results)) {
       const t = pageTypeOf(path);
       out[t] = out[t] || {};
-      for (const [rule, v] of Object.entries(s)) if (BLOCKING.has(v.impact)) out[t][rule] = Math.max(out[t][rule] || 0, v.nodes);
+      for (const [rule, v] of Object.entries(s)) if (BLOCKING.has(v.impact)) {
+        out[t][rule] = Math.max(out[t][rule] || 0, v.nodes);
+        if (v.low) out[t][LOW_CONTRAST] = Math.max(out[t][LOW_CONTRAST] || 0, v.low);
+      }
     }
     writeFileSync(BASELINE, JSON.stringify(out, null, 2) + "\n");
     console.log(`Wrote ${BASELINE}. Commit it; from now on the counts may only fall.`);
@@ -139,7 +166,7 @@ async function main() {
 
   let fails = 0, warns = 0;
   for (const [path, s] of Object.entries(results)) {
-    const issues = judge(s, writeBaseline ? JSON.parse(readFileSync(BASELINE, "utf8"))[pageTypeOf(path)] : baseline[pageTypeOf(path)]);
+    const issues = judge(s, writeBaseline ? JSON.parse(readFileSync(BASELINE, "utf8"))[pageTypeOf(path)] : baseline[pageTypeOf(path)], options);
     const f = issues.filter((i) => i.level === "FAIL"), w = issues.filter((i) => i.level === "WARN");
     fails += f.length; warns += w.length;
     console.log(`${f.length ? "FAIL" : "ok  "} ${path}`);

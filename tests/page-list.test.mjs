@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MISSING_PATH, FIXED_STATE_PAGES, pageList, pickStatePages, speedPages, statusOk } from "../scripts/qa/page-list.mjs";
+import { MISSING_PATH, FIXED_STATE_PAGES, pageList, pathList, pickStatePages, speedPages, statusOk } from "../scripts/qa/page-list.mjs";
 
 const v = (o = {}) => ({ available: true, price: "10.00", compare_at_price: null, ...o });
 
@@ -50,4 +50,15 @@ test("speed: home, the first collection and the first product, skipping FILL-IN"
   assert.deepEqual(speedPages(["/", "/collections/FILL-IN", "/collections/all", "/products/a", "/products/b", "/blogs/news"]), ["/", "/collections/all", "/products/a"]);
   assert.deepEqual(speedPages([], "/x,/y"), ["/x", "/y"]);
   assert.deepEqual(speedPages([]), ["/"]);
+});
+
+test("a page list Git Bash rewrote into a Windows path is read as the page it was", () => {
+  assert.deepEqual(pathList("/pages/contact-us, /"), ["/pages/contact-us", "/"]);
+  assert.deepEqual(pathList("D:/Applications/Git/pages/contact-us"), ["/pages/contact-us"]);
+  assert.deepEqual(pathList("C:/Program Files/Git/,C:\\Program Files\\Git\\search?q=a"), ["/", "/search?q=a"]);
+  assert.deepEqual(pathList("D:/Applications/Git/pages/Git/x"), ["/pages/Git/x"], "only the install folder comes off");
+  assert.deepEqual(pathList(undefined), []);
+  assert.throws(() => pathList("D:/somewhere/else", "WIDTH_PAGES"), /WIDTH_PAGES .*MSYS2_ENV_CONV_EXCL/);
+  assert.deepEqual(pageList("X_PAGES", { env: { X_PAGES: "D:/Applications/Git/cart" } }), ["/cart"]);
+  assert.deepEqual(speedPages([], "D:/Applications/Git/cart"), ["/cart"]);
 });

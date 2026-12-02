@@ -20,7 +20,8 @@
     "visual": "node scripts/qa/visual-walk.mjs",
     "live": "node scripts/qa/live-compare-walk.mjs",
     "journeys": "node scripts/qa/journeys-walk.mjs",
-    "pages": "node scripts/qa/find-state-pages.mjs"
+    "pages": "node scripts/qa/find-state-pages.mjs",
+    "live-sync": "node scripts/live-sync.mjs"
   },
   "devDependencies": {
     "puppeteer-core": "^23",

@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { kitOwns } from "../scripts/kit-files.mjs";
 import { command, isMain, repoPath, slashKeys, which } from "../scripts/platform.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -74,10 +75,10 @@ test("every path a baseline, stamp or version is keyed by goes through slashes()
 });
 
 test("no script starts a command or checks how it was run in a Mac-only way", () => {
-  const files = [];
+  const files = [], owns = kitOwns(ROOT);
   for (const d of ["scripts", "scripts/qa", "hooks"]) {
     if (!existsSync(join(ROOT, d))) continue; // brand repos have no hooks/
-    for (const f of readdirSync(join(ROOT, d))) if (f.endsWith(".mjs") && f !== "platform.mjs") files.push(`${d}/${f}`);
+    for (const f of readdirSync(join(ROOT, d))) if (f.endsWith(".mjs") && f !== "platform.mjs" && owns(`${d}/${f}`)) files.push(`${d}/${f}`);
   }
   const BAD = [
     [/exec(?:File)?Sync\(\s*["'](?:shopify|npm|npx|sleep)["']/, "use execCli or sleepSync from scripts/platform.mjs"],
