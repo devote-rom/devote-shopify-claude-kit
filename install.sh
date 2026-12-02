@@ -19,6 +19,15 @@ add_lines() {
   if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then printf '\n' >> "$f"; fi
   printf '%s\n' "$@" >> "$f"
 }
+# Adds each line that is missing, one by one: one line already there must never stand in for the
+# rest (one repo had node_modules/ in .gitignore, so /parity/ was never added and 91 MB of walk
+# screenshots showed as untracked, 27 Nov 2026).
+ensure_lines() {
+  ef="$1"; shift
+  for line in "$@"; do
+    { tr -d '\r' < "$ef" | grep -qxF "$line"; } 2>/dev/null || add_lines "$ef" "$line"
+  done
+}
 
 say "Installing the Devote Shopify kit into: $REPO"
 say ""
@@ -68,7 +77,7 @@ for f in "$KIT"/scripts/*.mjs "$KIT"/scripts/*.py "$KIT"/scripts/qa/*.mjs; do
 done
 for f in "$KIT"/tests/*.test.mjs; do
   case "$(basename "$f")" in
-    find-store.test.mjs|install-retired.test.mjs) ;; # test the kit's own new-brand helper and installer, which brand repos do not have
+    find-store.test.mjs|install-retired.test.mjs|install-ignores.test.mjs) ;; # test the kit's own new-brand helper and installer, which brand repos do not have
     *) cp "$f" "tests/$(basename "$f")" ;;
   esac
 done
@@ -97,9 +106,7 @@ say "   DEVOTE-KIT.md, every script in scripts/ and scripts/qa/, the tests, desi
 # --------------------------------------------------------------- .shopifyignore
 say "2. Protecting the merchant's theme editor settings"
 touch .shopifyignore
-for line in "config/settings_data.json" "templates/*.json" "sections/*.json" "locales/*.json"; do
-  grep -qxF "$line" .shopifyignore || add_lines .shopifyignore "$line"
-done
+ensure_lines .shopifyignore "config/settings_data.json" "templates/*.json" "sections/*.json" "locales/*.json"
 say "   .shopifyignore now covers config/settings_data.json, templates/*.json and sections/*.json (deploy with npm run deploy)"
 
 # ------------------------------------------------------------ .claude/settings
@@ -203,17 +210,14 @@ elif PLAYWRIGHT_SKIP_BROWSER_GC=1 npx --no-install playwright install webkit >/d
 else
   warn "   could not install WebKit: run PLAYWRIGHT_SKIP_BROWSER_GC=1 npx playwright install webkit (if it hangs unzipping, see the browsers walk section in DEVOTE-KIT.md)"
 fi
-grep -q '^node_modules/' .gitignore 2>/dev/null || add_lines .gitignore 'node_modules/' '/parity/' '.deploy.lock/'
-grep -q 'visual-baseline' .gitignore 2>/dev/null || add_lines .gitignore '/design/visual-baseline/'
-grep -q '^.theme-incoming/' .gitignore 2>/dev/null || add_lines .gitignore '.theme-incoming/'
+ensure_lines .gitignore 'node_modules/' '/parity/' '.deploy.lock/' '/design/visual-baseline/' '.theme-incoming/'
 # An approval is one person's go for one release on this machine, used up by the release. Never shared through git.
-grep -q '^.release-approval.json' .gitignore 2>/dev/null || add_lines .gitignore '.release-approval.json'
+ensure_lines .gitignore '.release-approval.json'
 # The record that every check passed on this code, written by a full deploy on this machine. Never shared through git.
-grep -q '^.qa-pass.json' .gitignore 2>/dev/null || add_lines .gitignore '.qa-pass.json'
+ensure_lines .gitignore '.qa-pass.json'
 # A store that has not launched: the storefront password the walks use to open the myshopify.com preview.
-grep -q '^.storefront-password' .gitignore 2>/dev/null || add_lines .gitignore '.storefront-password'
-grep -q '^.theme-incoming/' .shopifyignore 2>/dev/null || add_lines .shopifyignore '.theme-incoming/'
-grep -q '^design/' .shopifyignore 2>/dev/null || add_lines .shopifyignore 'node_modules/' 'parity/' 'design/' 'scripts/'
+ensure_lines .gitignore '.storefront-password'
+ensure_lines .shopifyignore '.theme-incoming/' 'node_modules/' 'parity/' 'design/' 'scripts/'
 
 # -------------------------------------------------------------------- plugin
 say "5. Installing the Shopify plugin for Claude"

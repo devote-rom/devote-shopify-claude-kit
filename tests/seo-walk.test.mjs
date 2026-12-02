@@ -236,6 +236,10 @@ test("links: only crawlable pages on this store are checked", () => {
   assert.equal(linkIsCheckable("mailto:hi@acme.com", o), false);
   assert.equal(linkIsCheckable("https://www.acme.com/cart", o), false);
   assert.equal(linkIsCheckable("https://www.acme.com/account/login", o), false);
+  // New customer accounts: the header's login link answers a script with 403 or 406 (one store, 30 Nov 2026).
+  assert.equal(linkIsCheckable("https://www.acme.com/customer_authentication/login?return_to=%2F", o), false);
+  assert.equal(linkIsCheckable("https://www.acme.com/customer_authentication/redirect?locale=en", o), false);
+  assert.equal(linkIsCheckable("https://www.acme.com/pages/contact", o), true);
   assert.equal(linkIsCheckable("https://www.acme.com/collections/fins?filter.v.price.gte=10", o), false);
   assert.equal(linkIsCheckable("https://www.acme.com/collections/fins?sort_by=price", o), false);
 });

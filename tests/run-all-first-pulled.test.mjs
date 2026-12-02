@@ -52,6 +52,25 @@ test("a problem the build added fails, and only it is listed", () => {
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
 
+// One older theme (30 Nov 2026) had lacked nine text keys for years, and translation-keys-exist.mjs
+// blocked every push on them.
+test("a text key the first-pulled theme already lacked passes; one the build adds fails", () => {
+  const { repo, put, qa } = repoWith({
+    "locales/en.default.json": '{ "general": { "close": "Close" } }\n',
+    "layout/theme.liquid": "<title>{{ 'general.meta.page' | t }}</title>\n",
+  });
+  try {
+    put("layout/theme.liquid", "<html>\n<title>{{ 'general.meta.page' | t }}</title>\n");
+    const inherited = qa();
+    assert.match(inherited, /ok   translation-keys-exist\.mjs \(1 problem the theme already had/, inherited);
+    put("sections/new.liquid", "{{ 'general.open' | t }}\n");
+    const added = qa();
+    assert.match(added, /FAIL translation-keys-exist\.mjs/, added);
+    assert.match(added, /sections\/new\.liquid:1: 'general\.open'/);
+    assert.doesNotMatch(added, /layout\/theme\.liquid:2: 'general\.meta\.page'/);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
 test("a second copy of an inherited problem in the same file still fails", () => {
   const { repo, put, qa } = repoWith({ "sections/old.liquid": BAD });
   try {
