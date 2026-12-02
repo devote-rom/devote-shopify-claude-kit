@@ -181,3 +181,12 @@ test("a template.suffix contains test matches any template whose suffix holds th
   // An == test still needs that exact suffix.
   assert.equal(stillPresent("template:*.vehicle", kept), false);
 });
+
+test("a template.suffix != test names a template only when that template exists", () => {
+  const code = { "snippets/app.liquid": "{% if template.suffix != 'blank' and template.suffix contains 'pf-' %}x{% endif %}" };
+  assert.deepEqual(Object.keys(themeSignals(code)).filter((id) => id.startsWith("template:")), ["template:*.*pf-*"]);
+  const real = Object.keys(themeSignals({ ...code, "templates/page.blank.json": "{}" }));
+  assert.ok(real.includes("template:*.blank"), real.join(", "));
+  assert.ok(Object.keys(themeSignals({ ...code, "templates/list-collections.blank.json": "{}" })).includes("template:*.blank"), "a hyphenated template name");
+  assert.ok(Object.keys(themeSignals({ "snippets/a.liquid": "{% if template.suffix == 'gone' %}x{% endif %}" })).includes("template:*.gone"), "== is unchanged");
+});

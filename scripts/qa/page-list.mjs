@@ -29,9 +29,24 @@ export const FIXED_STATE_PAGES = [
   { path: MISSING_PATH, why: "the 404 page" },
 ];
 
+/**
+ * Paths from a comma list. Git Bash on Windows rewrites a value that starts with "/" into a path under
+ * its own install folder before node sees it ("/pages/x" arrived as "D:/Applications/Git/pages/x", and
+ * every page was NOT CHECKED, Dec 2026). That prefix is taken off again. Any other drive path stops
+ * the walk rather than being opened as a page.
+ */
+export function pathList(value, name = "the page list") {
+  return String(value || "").split(",").map((s) => s.trim()).filter(Boolean).map((p) => {
+    if (!/^[A-Za-z]:[\\/]/.test(p)) return p;
+    const m = p.replace(/\\/g, "/").match(/^[A-Za-z]:\/(?:.*?\/)?Git(\/.*)?$/);
+    if (!m) throw new Error(`${name} has "${p}", a Windows path and not a page. In Git Bash run it with MSYS2_ENV_CONV_EXCL='*' MSYS2_ARG_CONV_EXCL='*' in front.`);
+    return m[1] || "/";
+  });
+}
+
 /** Pages from an env override, else seo-pages.json plus the state pages. Same order every run. */
 export function pageList(envVar, { root = ROOT, env = process.env, states = true } = {}) {
-  if (envVar && env[envVar]) return env[envVar].split(",").map((s) => s.trim()).filter(Boolean);
+  if (envVar && env[envVar]) return pathList(env[envVar], envVar);
   const seoFile = join(root, "design", "seo-pages.json");
   const seo = existsSync(seoFile) ? JSON.parse(readFileSync(seoFile, "utf8")).pages || [] : ["/"];
   const stateFile = join(root, "design", "state-pages.json");
@@ -82,7 +97,7 @@ export function pickStatePages(products = [], collections = []) {
 
 /** The speed walk's pages: one of each main type (home, the first collection, the first product). */
 export function speedPages(seoPages = [], env = "") {
-  if (env) return env.split(",").map((x) => x.trim()).filter(Boolean);
+  if (env) return pathList(env, "SPEED_PAGES");
   const real = seoPages.filter((p) => !/FILL-IN/.test(p));
   const first = (re) => real.find((p) => re.test(p.split("?")[0]));
   return [...new Set(["/", first(/^\/collections\/[^/]+$/), first(/^\/products\/[^/]+$/)].filter(Boolean))];

@@ -30,7 +30,7 @@
 // Target: --store and --theme, or SHOPIFY_STORE and THEME_ID. Set them in package.json's deploy script.
 import { execFileSync, spawnSync } from "node:child_process";
 import { VISUAL_BASE, VISUAL_OUT, VISUAL_PENDING, clearQaPass, readVisualPending, writeQaPass } from "./qa-pass.mjs";
-import { stateAgeDays, stateIncomplete } from "./qa/page-list.mjs";
+import { pathList, stateAgeDays, stateIncomplete } from "./qa/page-list.mjs";
 import { THROTTLED_MESSAGE, throttled } from "./qa/pace.mjs";
 import { createHash } from "node:crypto";
 import { pushResult, themeList } from "./shopify-json.mjs";
@@ -67,7 +67,7 @@ const DOMAIN = (arg("--domain") || process.env.SHOP_DOMAIN || "").replace(/^http
 const SKIP_WALKS = process.argv.includes("--skip-walks");
 const FIRST_SYNC = process.argv.includes("--first-sync");
 const SMALL = process.argv.includes("--small");
-const PAGES = (arg("--page") || "").split(",").map((p) => p.trim()).filter(Boolean).map((p) => (p.startsWith("/") ? p : `/${p}`));
+const PAGES = pathList(arg("--page"), "--page").map((p) => (p.startsWith("/") ? p : `/${p}`));
 if (SMALL) {
   if (WITH_JSON || SKIP_WALKS || PULL_ONLY) { console.log("--small cannot go with --with-json, --skip-walks or --pull: template JSON never takes the fast lane, and the fast lane is a real check. Stopping."); process.exit(1); }
   if (!PAGES.length) { console.log("--small needs the page the change shows on: npm run deploy -- --small --page /products/<handle> (comma-separate up to three). Stopping."); process.exit(1); }

@@ -23,6 +23,7 @@
 import { cookieHeader, mergeCookies } from "./preview-session.mjs";
 import { isMain } from "../platform.mjs";
 import { pacedFetch } from "./pace.mjs";
+import { pathList } from "./page-list.mjs";
 
 // ------------------------------------------------------------------------------ pure functions
 
@@ -140,7 +141,7 @@ async function main() {
   for (const re of [/href="(\/(?:collections\/[^/"?#]+\/)?products\/[^"?#]+)"/, /href="(\/collections\/[^/"?#]+)"/]) {
     const m = home.match(re); if (m) paths.add(m[1]);
   }
-  for (const p of (process.env.FORMS_PAGES || "").split(",").map((s) => s.trim()).filter(Boolean)) paths.add(p);
+  for (const p of pathList(process.env.FORMS_PAGES, "FORMS_PAGES")) paths.add(p);
 
   const issues = [], notChecked = [];
   let withForms = 0;

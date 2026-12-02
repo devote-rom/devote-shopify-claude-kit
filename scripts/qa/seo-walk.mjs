@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 import { applyCookies, cookieHeader, mergeCookies, onPasswordPage } from "./preview-session.mjs";
 import { isMain } from "../platform.mjs";
 import { pacedGoto, pacedFetch } from "./pace.mjs";
+import { pathList } from "./page-list.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -333,7 +334,7 @@ const DEFAULT_TYPES = ["home", "collection", "product", "blog", "article", "page
 function loadConfig() {
   const file = join(ROOT, "design", "seo-pages.json");
   const cfg = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
-  const env = process.env.SEO_PAGES ? process.env.SEO_PAGES.split(",").map((s) => s.trim()).filter(Boolean) : null;
+  const env = process.env.SEO_PAGES ? pathList(process.env.SEO_PAGES, "SEO_PAGES") : null;
   return { brand: process.env.SEO_BRAND || cfg.brand || "", pages: env || cfg.pages || null, linkCap: Number(process.env.SEO_LINK_CAP || cfg.linkCap || 25), from: env ? "SEO_PAGES" : cfg.pages ? "design/seo-pages.json" : "the homepage's links" };
 }
 

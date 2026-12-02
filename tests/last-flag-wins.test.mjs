@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { flag, flagValues } from "../scripts/platform.mjs";
+import { kitOwns } from "../scripts/kit-files.mjs";
+import { flag, flagValues, slashes } from "../scripts/platform.mjs";
 
 const KIT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -21,7 +22,9 @@ test("the flag typed after npm run deploy -- wins over the script's own", () => 
 test("no kit script reads the first copy of a flag", () => {
   const files = (d) => readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? files(join(d, f)) : f.endsWith(".mjs") ? [join(d, f)] : []));
   const dirs = ["scripts", "hooks"].map((d) => join(KIT, d)).filter((d) => existsSync(d));
+  const owns = kitOwns(KIT);
   const bad = dirs.flatMap(files)
+    .filter((f) => owns(slashes(f.slice(KIT.length + 1))))
     .filter((f) => /process\.argv\.indexOf\(/.test(readFileSync(f, "utf8")));
   assert.deepEqual(bad.map((f) => f.slice(KIT.length + 1)), [], "use flag() from scripts/platform.mjs");
 });
