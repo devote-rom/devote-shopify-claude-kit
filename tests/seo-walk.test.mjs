@@ -253,3 +253,46 @@ test("robots.txt: needs a Sitemap line and must not block everything", () => {
   assert.deepEqual(robotsTxtIssues(200, "User-agent: Nutch\nDisallow: /\n\nUser-agent: *\nDisallow: /cart\nSitemap: https://a.com/s.xml"), []);
   assert.deepEqual(levels(robotsTxtIssues(200, "User-agent: *\nDisallow: /cart\n", { prelaunch: true })), ["WARN"]);
 });
+
+// A page that navigates while it is read used to throw out of the walk and end the SEO check
+// (a login-gated B2B store, 1 Dec 2026). readSettled waits, reads once more, or says why not.
+import { readSettled } from "../scripts/qa/seo-walk.mjs";
+
+function fakePage({ errors = [], url = "https://shop.test/products/x", afterNav = url }) {
+  let current = url;
+  return {
+    url: () => current,
+    evaluate: async () => {
+      const e = errors.shift();
+      if (e) throw new Error(e);
+      return { h1s: [] };
+    },
+    waitForNavigation: async () => { current = afterNav; },
+  };
+}
+const DESTROYED = "Execution context was destroyed, most likely because of a navigation.";
+const WANTED = "https://shop.test/products/x?preview_theme_id=1&pb=0";
+
+test("a page that reloads itself while read is read again", async () => {
+  assert.deepEqual(await readSettled(fakePage({ errors: [DESTROYED] }), () => {}, WANTED, { waitMs: 1 }), { data: { h1s: [] } });
+});
+
+test("a page that a login gate sends elsewhere while read is NOT CHECKED, not read as the page", async () => {
+  const r = await readSettled(fakePage({ errors: [DESTROYED], afterNav: "https://shop.test/account/login" }), () => {}, WANTED, { waitMs: 1 });
+  assert.match(r.error, /went to \/account\/login/);
+  assert.equal(r.data, undefined);
+});
+
+test("a page that keeps navigating is NOT CHECKED, and the walk does not throw", async () => {
+  const r = await readSettled(fakePage({ errors: [DESTROYED, DESTROYED] }), () => {}, WANTED, { waitMs: 1 });
+  assert.match(r.error, /kept navigating/);
+});
+
+test("any other read error is NOT CHECKED with its message, without a retry", async () => {
+  const page = fakePage({ errors: ["document.head is null"] });
+  let waited = false;
+  page.waitForNavigation = async () => { waited = true; };
+  const r = await readSettled(page, () => {}, WANTED, { waitMs: 1 });
+  assert.match(r.error, /document\.head is null/);
+  assert.equal(waited, false);
+});

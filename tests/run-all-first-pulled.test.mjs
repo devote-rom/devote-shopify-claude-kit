@@ -78,3 +78,14 @@ test("a second copy of an inherited problem in the same file still fails", () =>
     assert.match(qa(), new RegExp(`FAIL ${GUARD}`));
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
+
+// find-state-pages.mjs reads the live store's catalogue. Run as a guard it failed npm run qa (and
+// so every git push) whenever Shopify was rate limiting the machine (a B2B store, 1 Dec 2026).
+test("npm run qa never runs find-state-pages.mjs: it reads the store, deploy runs it", () => {
+  const { repo, qa } = repoWith({ "sections/ok.liquid": "<p>ok</p>\n" });
+  try {
+    const out = qa();
+    assert.match(out, /ok   liquid-no-filters-in-tags\.mjs/, out);
+    assert.doesNotMatch(out, /find-state-pages\.mjs/, out);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});

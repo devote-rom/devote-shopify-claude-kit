@@ -378,6 +378,28 @@ export function withPreview(path, base) {
   return u.toString();
 }
 
+// A page that navigates while it is read (a login gate, an app's redirect) destroys the context
+// page.evaluate runs in, and the uncaught error ended the whole SEO walk (a
+// login-gated B2B store, 1 Dec 2026). Wait for the navigation and read once more; a page that
+// ends up somewhere else, or still cannot be read, is NOT CHECKED, never read as the page asked for.
+export const NAVIGATED = /Execution context was destroyed|Cannot find context with specified id|Target closed|navigat/i;
+
+export async function readSettled(page, read, wantedUrl, { waitMs = 10000 } = {}) {
+  try {
+    return { data: await page.evaluate(read) };
+  } catch (e) {
+    if (!NAVIGATED.test(e.message)) return { error: `could not read the page: ${e.message}` };
+  }
+  await page.waitForNavigation({ waitUntil: "load", timeout: waitMs }).catch(() => {});
+  const landed = new URL(page.url());
+  if (landed.pathname !== new URL(wantedUrl).pathname) return { error: `the page went to ${landed.pathname} while it was read (a login gate or a redirect)` };
+  try {
+    return { data: await page.evaluate(read) };
+  } catch (e) {
+    return { error: `the page kept navigating while it was read: ${e.message}` };
+  }
+}
+
 async function fetchFollow(url, headers, maxHops = 5) {
   let hops = 0;
   let current = url;
@@ -446,7 +468,9 @@ async function main() {
     const served = /theme;desc="(\d+)"/.exec(res.headers()["server-timing"] || "")?.[1];
     if (themeId && served && served !== themeId) return { error: `served theme ${served}, not the preview ${themeId}` };
     await new Promise((ok) => setTimeout(ok, 800)); // app scripts that inject JSON-LD after load
-    return { status: res.status(), xRobots: res.headers()["x-robots-tag"] || "", data: await page.evaluate(readPage) };
+    const read = await readSettled(page, readPage, url);
+    if (read.error) return { error: read.error };
+    return { status: res.status(), xRobots: res.headers()["x-robots-tag"] || "", data: read.data };
   }
 
   // Which pages
