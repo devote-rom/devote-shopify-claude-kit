@@ -21,7 +21,9 @@
 //
 //   4. PUSH: git push must pass "npm run qa" first. A gate, not a block: pushing
 //      is Claude's to do, it just has to be green. Bypass: SKIP_QA=1, in front of the
-//      push (SKIP_QA=1 git push) or in the environment.
+//      push (SKIP_QA=1 git push) or in the environment. A push in another repo is that repo's
+//      to gate, but only when the command is nothing but plain cd and git steps and the repo
+//      shares neither the project's .git folder nor any of its remotes.
 //
 //   6. CHECKS HOLD: Claude never accepts its own screenshots (npm run visual -- --approve, or
 //      copying into design/visual-baseline/) and never writes .qa-pass.json, the record that
@@ -43,9 +45,10 @@
 // Claude Code hooks only see Claude Code's own tool calls. What a developer runs
 // in their own terminal goes through .git/hooks/pre-push instead.
 import { execSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep as pathSep } from "node:path";
 import { checkStore, storesInCommand } from "../dev-store.mjs";
 import { isMain } from "../platform.mjs";
 
@@ -73,9 +76,22 @@ const OTHER_THEME_WRITE = new RegExp(CLI + String.raw`(?:push|publish|delete|dev
 const MERGE = /(?:^|[;&|]\s*)gh\s+pr\s+merge\b/;
 // Only git's own options may sit between git and push (git -C dir push). Any other word is a
 // subcommand, so git stash push is a stash, not a push.
-const GIT_OPTIONS = String.raw`(?:(?:-C|-c|--git-dir|--work-tree|--namespace)\s+(?:"[^"]*"|'[^']*'|\S+)\s+|--?[A-Za-z][\w-]*(?:=\S+)?\s+)*`;
-// An environment prefix (GIT_SSH_COMMAND=... git push) is still a push. Group 1 is the prefix.
-const PUSH_STEP = new RegExp(String.raw`^\s*((?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*)\s+)*)git\s+` + GIT_OPTIONS + String.raw`push\b`);
+// A value may be quoted or hold escaped spaces (git -C a\ b push). An option not listed here may
+// take one value, so a new option before push still leaves a push (fails toward checking).
+const OPT_VALUE = String.raw`(?:"[^"]*"|'[^']*'|(?:\\.|[^\s\\])+)`;
+const GIT_VALUELESS = String.raw`(?:-p|-P|--paginate|--no-pager|--bare|--no-replace-objects|--no-lazy-fetch|--no-optional-locks|--no-advice|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|--exec-path|--html-path|--man-path|--info-path)`;
+const GIT_WITH_VALUE = String.raw`(?:-C|-c|--git-dir|--work-tree|--namespace|--config-env|--super-prefix|--list-cmds|--attr-source)`;
+const GIT_OPTIONS = String.raw`(?:` +
+  GIT_WITH_VALUE + String.raw`(?:\s+|=)` + OPT_VALUE + String.raw`\s+|` +
+  GIT_VALUELESS + String.raw`(?:=` + OPT_VALUE + String.raw`)?\s+|` +
+  String.raw`(?!` + GIT_VALUELESS + String.raw`[\s=])--?[A-Za-z][\w-]*(?:=` + OPT_VALUE + String.raw`)?\s+(?:(?!-)` + OPT_VALUE + String.raw`\s+)?` +
+  String.raw`)*`;
+// An environment prefix (GIT_SSH_COMMAND=... git push) is still a push, and so is one run through
+// env, command or sudo, with their own options and env's assignments. Group 1 is the prefix.
+// command takes only -p here: command -v and -V name a program, they do not run it.
+const ASSIGNMENT = String.raw`[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*)\s+`;
+const WRAPPER = String.raw`(?:(?:env|sudo)\s+(?:(?:-[uUgCDhpSrt]|--(?:user|group|unset|chdir|split-string))(?:\s+|=)(?:"[^"]*"|'[^']*'|\S+)\s+|--?[A-Za-z][\w-]*(?:=\S+)?\s+|--\s+)*|command\s+(?:-p\s+)*)`;
+const PUSH_STEP = new RegExp(String.raw`^\s*((?:` + ASSIGNMENT + "|" + WRAPPER + String.raw`)*)git\s+` + GIT_OPTIONS + String.raw`push\b`);
 
 /**
  * Empty every quoted string: '...' and "..." become '' and "".
@@ -117,6 +133,251 @@ export function isGitPush(command) {
 export function skipsQa(command) {
   const pushes = pushSteps(command);
   return pushes.length > 0 && pushes.every((m) => /(?:^|\s)SKIP_QA=1\s/.test(` ${m[1]}`));
+}
+
+/** Steps split at control operators outside quotes, each with the operator that led into it. */
+function stepsWithSeparators(command) {
+  const out = [];
+  let text = "";
+  let sep = "";
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (c === "\\") { text += command.slice(i, i + 2); i++; continue; }
+    if (c === "'" || c === '"') {
+      let j = i + 1;
+      while (j < command.length && command[j] !== c) j += c === '"' && command[j] === "\\" ? 2 : 1;
+      text += command.slice(i, j + 1);
+      i = j;
+      continue;
+    }
+    const two = command.slice(i, i + 2);
+    const op = ["&&", "||", "$("].includes(two) ? two : ";&|\n`()".includes(c) ? c : null;
+    if (!op) { text += c; continue; }
+    out.push({ sep, text });
+    text = "";
+    sep = op;
+    i += op.length - 1;
+  }
+  out.push({ sep, text });
+  return out;
+}
+
+/**
+ * The words of one step as the shell would pass them, or null for a word whose value is only known
+ * at run time ($VAR, a glob, ~user). Returns null for the whole step on an unterminated quote.
+ */
+function shellWords(text) {
+  const words = [];
+  let word = null;
+  let dynamic = false;
+  const end = () => { if (word !== null) words.push(dynamic ? null : word); word = null; dynamic = false; };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (/\s/.test(c)) { end(); continue; }
+    const starting = word === null;
+    word ??= "";
+    if (c === "\\") { word += text[++i] ?? ""; continue; }
+    if (c === "'") {
+      const j = text.indexOf("'", i + 1);
+      if (j < 0) return null;
+      word += text.slice(i + 1, j);
+      i = j;
+      continue;
+    }
+    if (c === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') {
+        if (text[j] === "\\" && '"\\$`'.includes(text[j + 1] ?? "")) { word += text[j + 1]; j += 2; continue; }
+        if (text[j] === "$" || text[j] === "`") dynamic = true;
+        word += text[j++];
+      }
+      if (j >= text.length) return null;
+      i = j;
+      continue;
+    }
+    if (c === "~" && starting && /^(?:\/|\s|$)/.test(text.slice(i + 1))) { word += homedir(); continue; }
+    if ("$`*?[{~".includes(c)) dynamic = true;
+    word += c;
+  }
+  end();
+  return words;
+}
+
+/** A Git Bash drive path (/c/x) read as C:/x on Windows; any other path as it is. */
+const nativePath = (path) => (process.platform === "win32" ? path.replace(/^\/([A-Za-z])(?=\/|$)/, "$1:") : path);
+const lowerOnWindows = (s) => (process.platform === "win32" ? s.toLowerCase() : s);
+
+/** An existing directory's real path, or null. A relative path needs a known starting folder. */
+function realDir(path, from) {
+  if (path === null) return null;
+  const native = nativePath(path);
+  if (!isAbsolute(native) && from === null) return null;
+  try {
+    const real = realpathSync.native(from === null ? native : resolve(from, native));
+    return statSync(real).isDirectory() ? real : null;
+  } catch {
+    return null;
+  }
+}
+
+// The other-repo exemption trusts one shape only: steps joined by &&, ; or newlines, each a plain
+// cd/pushd to a literal folder or a plain git command. A comment, pipe, subshell, brace, redirect,
+// expansion, assignment or any other command anywhere and the push stays gated (30 Nov 2026: a
+// review moved the push back into the project through each of those).
+const NOT_PLAIN = /[#|&(){}<>$`*?[\]!]/;
+const PLAIN_SEPARATORS = new Set(["", "&&", ";", "\n"]);
+const PLAIN_GIT = new Set(["push", "status", "log", "diff", "show", "fetch", "add", "commit"]);
+
+/**
+ * A literal folder for cd or git -C. For cd, a bare relative name may be found through CDPATH
+ * instead, so only absolute, ~, ./ and ../ forms are read.
+ */
+function plainDir(word, from, viaCd) {
+  if (!word || word.startsWith("-")) return null;
+  if (viaCd && !isAbsolute(nativePath(word)) && !/^\.\.?(?:[\\/]|$)/.test(word)) return null;
+  return realDir(word, from);
+}
+
+/** A git step in the plain shape: { push, dir, args }, or null when it is not one. */
+function plainGit(args, dir) {
+  let at = dir;
+  let i = 0;
+  for (; args[i] === "-C" || args[i] === "--no-pager"; i++) {
+    if (args[i] === "-C" && (at = plainDir(args[++i], at, false)) === null) return null;
+  }
+  if (!PLAIN_GIT.has(args[i])) return null;
+  if (args[i] !== "push") return { push: false };
+  return at === null ? null : { push: true, dir: at, args: args.slice(i + 1) };
+}
+
+/** Every push of a command in the plain shape, with its folder and arguments; null for any other command. */
+function plainPushes(command, cwd, env) {
+  if (env.GIT_DIR || env.GIT_WORK_TREE) return null;
+  const cmd = command.replace(/(?<!\\)((?:\\\\)*)\\\r?\n/g, "$1 ");
+  if (NOT_PLAIN.test(withoutQuotedText(cmd).replaceAll("&&", ""))) return null;
+  let dir = cwd ? realDir(cwd, null) : null;
+  const pushes = [];
+  for (const { sep, text } of stepsWithSeparators(cmd)) {
+    const words = shellWords(text);
+    if (!PLAIN_SEPARATORS.has(sep) || words === null || words.includes(null)) return null;
+    if (words.length === 0) continue;
+    const [first, ...rest] = words;
+    if (first === "cd" || first === "pushd") {
+      if (rest.length !== 1 || (dir = plainDir(rest[0], dir, true)) === null) return null;
+      continue;
+    }
+    const step = first === "git" ? plainGit(rest, dir) : null;
+    if (step === null) return null;
+    if (step.push) pushes.push(step);
+  }
+  return pushes;
+}
+
+const within = (child, parent) => {
+  const rel = relative(parent, child);
+  return !(rel === ".." || rel.startsWith(`..${pathSep}`) || isAbsolute(rel));
+};
+
+/** The nearest folder at or above dir holding a .git entry: the repo git would use there. */
+function gitTop(dir) {
+  for (let d = dir; ; d = dirname(d)) {
+    if (existsSync(join(d, ".git"))) return d;
+    if (dirname(d) === d) return null;
+  }
+}
+
+/**
+ * The repository's common .git directory for the repo git would use in dir: the same for a main
+ * checkout and every one of its worktrees. undefined when there is no repo, null when a .git file
+ * cannot be read as one.
+ */
+function commonGitDir(dir) {
+  const top = gitTop(dir);
+  if (top === null) return undefined;
+  const dotGit = join(top, ".git");
+  try {
+    if (statSync(dotGit).isDirectory()) return realpathSync.native(dotGit);
+    const line = readFileSync(dotGit, "utf8").match(/^gitdir:\s*(.+?)\s*$/m);
+    if (!line) return null;
+    const gitDir = realpathSync.native(resolve(top, line[1]));
+    const common = join(gitDir, "commondir");
+    return existsSync(common) ? realpathSync.native(resolve(gitDir, readFileSync(common, "utf8").trim())) : gitDir;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A remote as one comparable key: host/path for a URL or an scp address (case, a trailing / and
+ * .git ignored), or path: plus the repo's common .git folder for a local path, so a clone made from
+ * the project's folder matches the project.
+ */
+function remoteKey(value, base) {
+  const v = value.trim().replace(/^"(.*)"$/, "$1");
+  const tidy = (host, path) => `${host}/${path.replace(/^\/+/, "")}`.toLowerCase().replace(/\/+$/, "").replace(/\.git$/, "").replace(/\/+$/, "");
+  const url = v.match(/^([a-z][a-z0-9+.-]*):\/\/(?:[^@/]*@)?([^/:]*)(?::\d*)?(\/.*)?$/i);
+  if (url && url[1].toLowerCase() !== "file") return tidy(url[2], url[3] ?? "");
+  const scp = !/^[A-Za-z]:[\\/]/.test(v) && v.match(/^(?:[^@/:]+@)?([^/:]+):(?!\/\/)(.*)$/);
+  if (scp) return tidy(scp[1], scp[2]);
+  const local = resolve(base, nativePath(v.replace(/^file:\/\//i, "")));
+  const real = realDir(local, null);
+  return `path:${lowerOnWindows((real && commonGitDir(real)) || real || local)}`;
+}
+
+/**
+ * A repo's remote names and the keys of every url and pushurl; null when its config cannot be read
+ * whole. An include, or a [url] section (insteadOf, pushInsteadOf), means git may push somewhere
+ * the urls do not say, so that config is not read at all.
+ */
+function repoRemotes(common, base) {
+  let text;
+  try { text = readFileSync(join(common, "config"), "utf8"); } catch { return null; }
+  if (/^\s*\[\s*(?:include|url[\s."\]])/im.test(text)) return null;
+  const names = new Set();
+  const keys = new Set();
+  let remote = null;
+  for (const line of text.split(/\r?\n/)) {
+    const section = line.match(/^\s*\[\s*([^\]\s"]+)\s*(?:"((?:[^"\\]|\\.)*)")?\s*\]/);
+    if (section) {
+      const name = section[1].toLowerCase();
+      remote = name === "remote" ? section[2] ?? null : name.startsWith("remote.") ? section[1].slice(7) : null;
+      if (remote !== null) names.add(remote);
+      continue;
+    }
+    const kv = remote !== null && line.match(/^\s*(?:url|pushurl)\s*=\s*(.*?)(?:\s+[;#].*)?\s*$/i);
+    if (kv) keys.add(remoteKey(kv[1], base));
+  }
+  return { names, keys };
+}
+
+/** Whether a plain push lands in a repo that is not the project's, by folder, common .git folder and remote. */
+function inAnotherRepo({ dir, args }, top, rootCommon, rootKeys) {
+  const repo = gitTop(dir);
+  const common = commonGitDir(dir);
+  if (!repo || !common || within(dir, top) || within(top, dir) || within(top, repo)) return false;
+  if (relative(common, rootCommon) === "") return false;
+  const remotes = repoRemotes(common, repo);
+  if (!remotes) return false;
+  const targets = args.map((a) => a.replace(/^--repo=/, "")).filter((a) => !a.startsWith("-") && !remotes.names.has(a));
+  return ![...remotes.keys, ...targets.map((t) => remoteKey(t, dir))].some((k) => rootKeys.has(k));
+}
+
+/**
+ * Whether every push in the command runs in another repo, which gates its own pushes, not this
+ * project's qa (30 Nov 2026: a push of a kit branch was denied with a brand theme's guard
+ * failures). Only the plain shape counts (see NOT_PLAIN), and the other repo must be outside the
+ * root, not hold it, not share its common .git folder (a worktree) and share no remote with it (a
+ * clone). Anything it cannot read stays gated.
+ */
+export function pushesOutsideRoot(command, { root = ROOT, cwd, env = process.env } = {}) {
+  const pushes = plainPushes(command, cwd, env);
+  if (!pushes || pushes.length === 0 || pushes.length !== pushSteps(command).length) return false;
+  const top = realDir(root, null);
+  const rootCommon = top && commonGitDir(top);
+  const rootRemotes = rootCommon && repoRemotes(rootCommon, top);
+  if (!rootRemotes) return false;
+  const rootKeys = new Set([...rootRemotes.keys, `path:${lowerOnWindows(rootCommon)}`]);
+  return pushes.every((p) => inAnotherRepo(p, top, rootCommon, rootKeys));
 }
 
 // A shell in command position. If one is present, every character of the command
@@ -381,9 +642,18 @@ export function mergeVerdict({ files = [], body = "", checks = [] } = {}) {
 // A git step that only stages, commits or shows files, with no redirect or --output file, makes no approval: committing
 // a kit update has to git add scripts/approve.mjs (26 Nov 2026).
 const APPROVE = /(?:npm\s+run\s+approve\b|scripts\/approve\.mjs|release-approval)/;
-const GIT_READ_OR_STAGE = new RegExp(String.raw`^\s*git\s+` + GIT_OPTIONS + String.raw`(?:add|commit|diff|show|log|status|blame)\b`);
+// Only -C and --no-pager may come before the subcommand: -c, --config-env, --exec-path and the like
+// can make git run a program (an alias, a pager), and so can config or a GIT_PAGER/GIT_CONFIG_*
+// set by another step in the same command, so none of those leave the step exempt.
+const GIT_READ_OR_STAGE = new RegExp(String.raw`^\s*git\s+(?:(?:-C\s+` + OPT_VALUE + String.raw`|--no-pager)\s+)*(?:add|commit|diff|show|log|status|blame)\b`);
+const RUNS_A_PROGRAM = /alias\.|pager|--exec|GIT_CONFIG|GIT_EXEC_PATH|(?:^|[\s;&|(`])git\s(?:[^;&|\n]*\s)?config(?:\s|$)/i;
 export function makesApproval(command) {
-  return steps(executablePart(command)).some((s) => APPROVE.test(s) && !(GIT_READ_OR_STAGE.test(s) && !/>|--output\b/.test(s)));
+  const cmd = executablePart(command);
+  const scanned = (SHELL_INVOKED.test(command) ? cmd : withoutQuotedText(cmd)).replace(/--no-pager\b/g, "");
+  const tainted = RUNS_A_PROGRAM.test(scanned);
+  const exempt = (s) => !tainted && GIT_READ_OR_STAGE.test(s) && !/>|--output\b/.test(s) && !RUNS_A_PROGRAM.test(s.replace(/--no-pager\b/g, ""));
+  const asRun = (s) => s.replace(/\\(.)/g, "$1").replace(/["']/g, "");
+  return steps(cmd).some((s) => APPROVE.test(asRun(s)) && !exempt(s));
 }
 export function writesApprovalFile(filePath) {
   return /(^|\/)\.release-approval\.json$/.test(String(filePath || ""));
@@ -442,10 +712,13 @@ function main() {
 
   let command = "";
   let filePath = "";
+  let cwd;
   try {
-    const input = JSON.parse(payload)?.tool_input ?? {};
+    const parsed = JSON.parse(payload);
+    const input = parsed?.tool_input ?? {};
     command = input.command ?? "";
     filePath = input.file_path ?? input.notebook_path ?? "";
+    cwd = typeof parsed?.cwd === "string" && parsed.cwd ? parsed.cwd : undefined;
   } catch {
     // An unparseable payload must not silently permit a publish. Fail closed on
     // the rule with no bypass; the push gate can fail open.
@@ -590,6 +863,12 @@ function main() {
 
   // Rule 4: pushes must be green
   if (!isGitPush(command)) allow();
+  if (pushesOutsideRoot(command, { cwd })) {
+    process.stdout.write(JSON.stringify({
+      systemMessage: "Push runs outside this project, so this project's npm run qa does not apply to it.",
+    }));
+    process.exit(0);
+  }
   if (process.env.SKIP_QA === "1" || skipsQa(command)) {
     process.stdout.write(JSON.stringify({
       systemMessage: "Pre-push checks SKIPPED (SKIP_QA=1): pushing unchecked.",
