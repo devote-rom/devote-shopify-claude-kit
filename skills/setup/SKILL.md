@@ -44,25 +44,31 @@ start ("Updating the Devote kit in this repo first.") and one line when done.
    `node scripts/qa/deploy-target.mjs` passes.
    Also fill `design/seo-pages.json` with the brand name and one real URL per page type
    (read them off the live site), or the SEO check reports those pages as not checked.
-8. If `scripts/qa/a11y-baseline.json` does not exist and the theme was not built by this kit,
+8. Run `node scripts/qa/catalogue.mjs`. The walks read the store's products from the Admin API,
+   because Shopify limits the storefront's products.json within minutes. If it does not say
+   "from the Admin API", run the `shopify store auth` command it prints yourself: it opens a
+   Shopify sign-in in the browser, and the person only approves read access to products and
+   pages (Shopify's "CLI Connector App"). Then run `node scripts/qa/catalogue.mjs` again until it
+   does. It is once per store on each computer.
+9. If `scripts/qa/a11y-baseline.json` does not exist and the theme was not built by this kit,
    run `npm run a11y -- --write-baseline` against the preview (`PREVIEW_URL=...`), commit the
    baseline, and tell the person the counts in one line: the theme's existing accessibility
    problems are now recorded and may only fall, and new ones fail the deploy.
-9. If `scripts/qa/theme-check-baseline.json` does not exist and the theme was not built by this
+10. If `scripts/qa/theme-check-baseline.json` does not exist and the theme was not built by this
    kit, run `node scripts/qa/run-all.mjs --write-baseline` (needs the Shopify CLI), commit the
    baseline, and tell the person the count in one line: the theme's existing theme check errors
    are now recorded per file and may only fall. Without it `npm run qa` fails on an older theme
    straight after install, on errors nobody on the build made.
-10. `scripts/qa/no-hard-coded-text.mjs` and every other guard in `npm run qa` treat the repo's
+11. `scripts/qa/no-hard-coded-text.mjs` and every other guard in `npm run qa` treat the repo's
    first commit as the theme as first pulled: a problem the theme had then passes. Read `git log --reverse --format='%h %s' | head`. If the first commit is not the theme
    as downloaded (an empty start, or a fresh theme added in a later commit) and
    `scripts/qa/hard-coded-text-baseline.json` does not exist, run
    `node scripts/qa/no-hard-coded-text.mjs --write-baseline --from <the commit that added the
    downloaded theme>` and commit the baseline. Never from a commit after work on the theme began.
-11. Run `npm run qa`. A failure in a guard the kit just added is a real defect in this
+12. Run `npm run qa`. A failure in a guard the kit just added is a real defect in this
    theme: say which guard and file, and leave it for the person to decide, unless they
    asked you to fix things. A `no-hard-coded-text` failure is text the build typed into Liquid
    that a merchant cannot edit; it is fixed by moving it into settings (DEVOTE-KIT.md, "Nothing
    Is Hard-Coded"), never by writing the baseline from today's commit.
-12. Commit: `git add -A && git commit -m "Devote Shopify kit <version from .devote-kit-version>"`.
+13. Commit: `git add -A && git commit -m "Devote Shopify kit <version from .devote-kit-version>"`.
    Do not push.

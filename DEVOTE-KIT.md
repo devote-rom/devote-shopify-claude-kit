@@ -182,13 +182,14 @@ vendor the live theme tests, and finds text the live theme shows on some product
    read_products,read_content` once; without it templates cannot be counted, so they stay missing.
    When the walk prints that command, run it yourself: it opens a Shopify sign-in in the browser,
    and the person only approves read access to products and pages. Then run the walk again.
-   The catalogue comes from the storefront's products.json, and from the Admin API when the
-   storefront refuses it (Shopify limits products.json far sooner than pages; the same store
-   auth covers it). It is kept for 6 hours, so a second deploy does not read it again. A refused
-   products.json only stops product data reads: the other walks still run. When the catalogue is
-   NOT CHECKED, the line says why; if it gives the `shopify store auth` command, run it as above.
-   An HTTP status or the password page is a real problem to fix, not a reason to send the person
-   a kit question.
+   The catalogue is read once from the Admin API and kept for 6 hours in
+   `parity/catalogue.json`, shared by the carry-over walk, the journeys walk and `npm run pages`
+   (`scripts/qa/catalogue.mjs`). Without store auth it falls back to the storefront's
+   products.json, which Shopify limits within minutes, and every walk prints the
+   `shopify store auth` command: run it as above. `node scripts/qa/catalogue.mjs` says where the
+   catalogue came from. A refused products.json only stops product data reads, never the other
+   walks. An HTTP status or the password page is a real problem to fix, not a reason to send the
+   person a kit question.
 4. **Tell a person what was dropped.** The handover names every "handled" item that was dropped,
    so the client hears it from us before a customer tells them. Commit `design/carryover-report.md`
    and `design/carryover.json`.

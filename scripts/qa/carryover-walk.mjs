@@ -37,6 +37,7 @@ import { onPasswordPage } from "./preview-session.mjs";
 import { execCli, flag, isMain, slashes } from "../platform.mjs";
 import { executeData, themeList } from "../shopify-json.mjs";
 import { CATALOGUE_THROTTLED_MESSAGE, pacedFetch, THROTTLED_MESSAGE } from "./pace.mjs";
+import { AUTH_COMMAND, catalogueNote, readCatalogue } from "./catalogue.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const THEME_DIRS = ["layout", "sections", "snippets", "blocks", "templates", "config", "locales", "assets"];
@@ -406,54 +407,6 @@ async function previewSession(base, theme) {
   };
 }
 
-// The storefront's products.json, page by page. { ok, products, capped, miss }
-async function storefrontCatalogue(base) {
-  const products = [];
-  for (let page = 1; page <= 40; page++) {
-    const body = await get(`${base}/products.json?limit=250&page=${page}`);
-    if (body == null) return { ok: false, miss: lastMiss || "no answer" };
-    let list = [];
-    try { list = JSON.parse(body).products || []; } catch { return { ok: false, miss: "it did not answer with JSON" }; }
-    products.push(...list.map(slimProduct));
-    if (list.length < 250) return { ok: true, from: "storefront", products, capped: false };
-    await sleep(300);
-  }
-  return { ok: true, from: "storefront", products, capped: true };
-}
-
-/** A products.json product cut to the fields this walk reads, so the kept copy stays small. */
-export function slimProduct(p) {
-  return {
-    handle: p.handle, title: p.title, vendor: p.vendor, product_type: p.product_type, tags: p.tags || [],
-    options: (p.options || []).map((o) => ({ name: o.name, values: o.values || [] })),
-    variants: (p.variants || []).map((v) => ({ title: v.title })),
-  };
-}
-
-/** One Admin API product in the same shape. */
-export const adminProduct = (n) => slimProduct({ ...n, product_type: n.productType, variants: n.variants?.nodes });
-
-/**
- * The same products products.json lists (active, on the online store), from the Admin API.
- * run(query) returns the query's data or throws. 40 a page keeps each query under Shopify's cost
- * limit; past 20 variants a product's other variant titles are left out, which only matters to the
- * text check's list of product words. Stops at 10,000 like the storefront read. { ok, products, capped, miss }
- */
-export function adminCatalogue(run) {
-  const products = [];
-  let after = null;
-  for (let i = 0; i < 250; i++) {
-    const q = `{ products(first: 40, query: "status:active AND published_status:published"${after ? `, after: ${JSON.stringify(after)}` : ""}) { pageInfo { hasNextPage endCursor } nodes { handle title vendor productType tags options { name values } variants(first: 20) { nodes { title } } } } }`;
-    let data;
-    try { data = run(q)?.products; } catch (e) { return { ok: false, miss: String(e.message || e).split("\n")[0] }; }
-    if (!data || !Array.isArray(data.nodes)) return { ok: false, miss: "no shopify store auth on this store, or it lacks read_products" };
-    products.push(...data.nodes.map(adminProduct));
-    if (!data.pageInfo?.hasNextPage) return { ok: true, from: "admin", products, capped: false };
-    after = data.pageInfo.endCursor;
-  }
-  return { ok: true, from: "admin", products, capped: true };
-}
-
 function target() {
   let script = "";
   try { script = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"))?.scripts?.deploy ?? ""; } catch {}
@@ -501,23 +454,12 @@ async function main() {
   // myshopify.com address and hands over the storefront password's cookie (PREVIEW_COOKIE).
   const base = process.env.CARRYOVER_BASE || `https://${domain}`;
   UNLOCK = process.env.PREVIEW_COOKIE || "";
-  // Read once per before-theme copy (6 hours) and kept beside it, so a second deploy does not read
-  // it again. When the storefront refuses products.json (Shopify limits it far sooner than pages),
-  // the same products come from the Admin API.
-  const catalogueFile = join(cache, ".catalogue.json");
-  let catalogue = null;
-  try { catalogue = existsSync(catalogueFile) ? JSON.parse(readFileSync(catalogueFile, "utf8")) : null; } catch { catalogue = null; }
-  if (!catalogue) {
-    catalogue = await storefrontCatalogue(base);
-    if (!catalogue.ok) {
-      const admin = adminCatalogue((q) => executeData(shopify(["store", "execute", "--store", store, "--json", "--query", q])));
-      catalogue = admin.ok ? admin : { ...catalogue, miss: `${catalogue.miss}, and the Admin API could not be read either (${admin.miss})` };
-    }
-    if (catalogue.ok) writeFileSync(catalogueFile, JSON.stringify(catalogue));
-  }
+  // Shared with the other walks and kept 6 hours (scripts/qa/catalogue.mjs): the Admin API, or the
+  // storefront's products.json when this computer has no store auth for the store.
+  const catalogue = await readCatalogue({ store, bases: [{ base, cookie: UNLOCK }], fresh: process.argv.includes("--fresh") });
   const { products, capped } = catalogue.ok ? catalogue : { products: [], capped: false };
   const catalogueOk = catalogue.ok, catalogueMiss = catalogue.miss || "";
-  if (catalogueOk && catalogue.from === "admin") console.log("NOTE  the storefront refused products.json, so the catalogue was read from the Admin API instead");
+  if (catalogueNote(catalogue, store)) console.log(catalogueNote(catalogue, store));
   // Which alternate templates anything is assigned to, from the Admin API. Unreadable (no
   // `shopify store auth` on this store) leaves them uncounted, never "unused".
   let usage = {};
@@ -578,7 +520,7 @@ async function main() {
     console.log(`FAIL  the before theme uses ${describe(r.id)}${n} and the new build does not:\n        ${r.where.join("\n        ")}`);
   }
   for (const p of notChecked) console.log(`NOT CHECKED  ${p}: could not fetch it on the before theme or the preview`);
-  if (!catalogueOk) console.log(`NOT CHECKED  the product catalogue (${base}/products.json): ${catalogueMiss || "no answer"}. Tags, types and vendors could not be counted or sampled. To read it from the Admin API instead, run: shopify store auth --store ${store} --scopes read_products,read_content`);
+  if (!catalogueOk) console.log(`NOT CHECKED  the product catalogue: ${catalogueMiss || "no answer"}. Tags, types and vendors could not be counted or sampled. Run this once so the walks can read the Admin API: ${AUTH_COMMAND(store)}`);
   if (capped) console.log("NOTE  the catalogue has more than 10,000 products; counts are not shown and the sample is from the first 10,000");
   for (const ph of text.constant.slice(0, 15)) console.log(`WARN  every sampled product page says "${ph}" on the before theme and none does on the preview. Fine if the design dropped it on purpose; say so in the handover.`);
 
