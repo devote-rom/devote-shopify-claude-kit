@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   themeSignals, stillPresent, phrases, pageContent, conditionalTextIssues, sampleProducts,
-  productCount, templateCount, verdicts, describe, norm, genericNote,
+  productCount, templateCount, verdicts, describe, norm, genericNote, adminCatalogue, slimProduct,
 } from "../scripts/qa/carryover-walk.mjs";
 
 const OLD = {
@@ -189,4 +189,29 @@ test("a template.suffix != test names a template only when that template exists"
   assert.ok(real.includes("template:*.blank"), real.join(", "));
   assert.ok(Object.keys(themeSignals({ ...code, "templates/list-collections.blank.json": "{}" })).includes("template:*.blank"), "a hyphenated template name");
   assert.ok(Object.keys(themeSignals({ "snippets/a.liquid": "{% if template.suffix == 'gone' %}x{% endif %}" })).includes("template:*.gone"), "== is unchanged");
+});
+
+// On 4 Dec 2026 a store's storefront refused products.json on every run, so the catalogue could
+// never be read and the walk could never pass. The Admin API has the same products.
+test("the catalogue can come from the Admin API, page by page, in the products.json shape", () => {
+  const node = (h) => ({ handle: h, title: `T ${h}`, vendor: "V", productType: "Radio", tags: ["local-only"], options: [{ name: "Colour", values: ["Red"] }], variants: { nodes: [{ title: "Red" }] } });
+  const queries = [];
+  const pages = [{ pageInfo: { hasNextPage: true, endCursor: "c1" }, nodes: [node("a"), node("b")] }, { pageInfo: { hasNextPage: false }, nodes: [node("c")] }];
+  const r = adminCatalogue((q) => { queries.push(q); return { products: pages[queries.length - 1] }; });
+  assert.equal(r.ok, true);
+  assert.equal(r.from, "admin");
+  assert.deepEqual(r.products.map((p) => p.handle), ["a", "b", "c"]);
+  assert.deepEqual(r.products[0], slimProduct({ handle: "a", title: "T a", vendor: "V", product_type: "Radio", tags: ["local-only"], options: [{ name: "Colour", values: ["Red"] }], variants: [{ title: "Red" }] }));
+  assert.match(queries[1], /after: "c1"/);
+  assert.match(queries[0], /status:active AND published_status:published/);
+  assert.equal(productCount("tag:local-only", r.products), 3);
+  assert.equal(productCount("type:Radio", r.products), 3);
+});
+
+test("an Admin API that cannot be read is a miss with a reason, never an empty catalogue", () => {
+  const thrown = adminCatalogue(() => { throw new Error("no store auth\nmore"); });
+  assert.deepEqual(thrown, { ok: false, miss: "no store auth" });
+  const empty = adminCatalogue(() => null);
+  assert.equal(empty.ok, false);
+  assert.match(empty.miss, /store auth/);
 });

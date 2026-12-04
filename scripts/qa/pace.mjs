@@ -6,17 +6,38 @@
 // store limits an address, everyone at that address (the whole office) gets the same pages.
 //
 //   - page loads and fetches to one host are spaced at least WALK_PACE_MS apart (1500 by default)
-//   - the first 429 or bot check writes parity/.shopify-throttled; from then on every walk stops
-//     loading that store's pages and reports NOT CHECKED, and deploy runs no more walks. It clears
-//     itself after 30 minutes.
+//   - the first 429 or bot check on a page writes parity/.shopify-throttled; from then on every walk
+//     stops loading that store's pages and reports NOT CHECKED, and deploy runs no more walks. It
+//     clears itself after 30 minutes.
+//   - a 429 or bot check on product data (products.json, collections.json, /products/<handle>.js)
+//     writes parity/.shopify-catalogue-throttled instead, and stops only product data reads. Shopify
+//     limits those much sooner than pages: on 4 Dec 2026 one store refused products.json within
+//     minutes of every run, on two different connections, while its pages loaded fine, and the one
+//     shared file stopped every walk for 30 minutes so QA could never pass.
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const THROTTLE_FILE = join(ROOT, "parity", ".shopify-throttled");
+export const CATALOGUE_THROTTLE_FILE = join(ROOT, "parity", ".shopify-catalogue-throttled");
 export const THROTTLE_MINUTES = 30;
 export const THROTTLED_MESSAGE = "Shopify is limiting requests from this computer; wait 30 minutes and run again";
+export const CATALOGUE_THROTTLED_MESSAGE = "Shopify is limiting this computer's product data reads (products.json); pages still load. Wait 30 minutes and run again";
+
+/**
+ * Whether a request reads product data rather than a page: products.json, collections.json,
+ * /collections/<handle>/products.json, /products/<handle>.js, /recommendations/products.json,
+ * with or without a market's language prefix (/en-au/products.json).
+ */
+export function isCatalogue(url) {
+  let path = "";
+  try { path = new URL(String(url), "https://x.invalid").pathname; } catch { return false; }
+  return /^(\/[a-z]{2}(-[a-z]{2})?)?(\/recommendations)?\/(products|collections)(\/[^/]+)*\.(json|js)$/i.test(path);
+}
+
+/** The limit file a 429 on this address writes, and the files pace() reads. */
+export const limitFile = (url) => (isCatalogue(url) ? CATALOGUE_THROTTLE_FILE : THROTTLE_FILE);
 const GAP = () => Number(process.env.WALK_PACE_MS ?? 1500);
 const next = new Map();
 
@@ -34,27 +55,34 @@ export function throttled({ file = THROTTLE_FILE, now = Date.now() } = {}) {
   try { return JSON.parse(readFileSync(file, "utf8")); } catch { return { url: "" }; }
 }
 
-export function noteThrottle(url, why, { file = THROTTLE_FILE } = {}) {
+export function noteThrottle(url, why, { file = limitFile(url) } = {}) {
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, JSON.stringify({ at: new Date().toISOString(), url: String(url), why }) + "\n");
 }
 
 export class Throttled extends Error {
-  constructor() { super(THROTTLED_MESSAGE); this.status = 429; this.throttled = true; }
+  constructor(catalogue = false) { super(catalogue ? CATALOGUE_THROTTLED_MESSAGE : THROTTLED_MESSAGE); this.status = 429; this.throttled = true; this.catalogue = catalogue; }
 }
 
-/** Wait for this host's turn. Throws Throttled if the store is limiting this computer. */
-export async function pace(url) {
-  if (throttled()) throw new Throttled();
+/**
+ * Wait for this host's turn. Throws Throttled if the store is limiting this computer: any request
+ * while pages are limited, and a product data read while product data reads are limited.
+ */
+export async function pace(url, { pageFile = THROTTLE_FILE, catalogueFile = CATALOGUE_THROTTLE_FILE } = {}) {
+  if (throttled({ file: pageFile })) throw new Throttled();
+  if (isCatalogue(url) && throttled({ file: catalogueFile })) throw new Throttled(true);
   let host = "";
   try { host = new URL(url).host; } catch { return; }
   const wait = slot(host, Date.now(), GAP());
   if (wait > 0) await new Promise((r) => setTimeout(r, wait));
 }
 
+// Shopify's bot check page titles: "Just a moment..." and, since late 2026, "Verifying your connection...".
+export const BOT_CHECK = /just a moment|verifying your connection/i;
+
 /** Whether a loaded page is Shopify's bot check rather than the page. */
 export function isBotCheck(status, title = "") {
-  return status === 429 || (status === 503 && /just a moment/i.test(title)) || /^just a moment/i.test(title.trim());
+  return status === 429 || (status === 503 && BOT_CHECK.test(title)) || new RegExp(`^(${BOT_CHECK.source})`, "i").test(title.trim());
 }
 
 /** page.goto, paced, noting a 429 or bot check. Returns what page.goto returns, or { error }. */
@@ -64,14 +92,14 @@ export async function pacedGoto(page, url, opts) {
   const status = res?.status?.();
   let title = "";
   if (status === 429 || status === 503 || status === 200) title = await page.title().catch(() => "");
-  if (isBotCheck(status, title)) { noteThrottle(url, status === 429 ? "429" : "bot check"); throw new Throttled(); }
+  if (isBotCheck(status, title)) { noteThrottle(url, status === 429 ? "429" : "bot check"); throw new Throttled(isCatalogue(url)); }
   return res;
 }
 
-/** fetch, paced, noting a 429. */
+/** fetch, paced, noting a 429. A 429 on product data limits product data reads only. */
 export async function pacedFetch(url, opts) {
   await pace(String(url));
   const r = await fetch(url, opts);
-  if (r.status === 429) { noteThrottle(url, "429"); throw new Throttled(); }
+  if (r.status === 429) { noteThrottle(url, "429"); throw new Throttled(isCatalogue(url)); }
   return r;
 }
