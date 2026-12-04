@@ -43,7 +43,7 @@ export const WIDTHS = SIZES.map(([w]) => w);
 export const BUTTONS = '.button, .button-secondary, [class*="btn"]:is(a, button)';
 
 function pagesToCheck() {
-  // one page per type only: 24 widths of every state page would be hundreds of loads (scripts/qa/pace.mjs)
+  // one page per type only: 32 screen sizes of every state page would be hundreds of loads (scripts/qa/pace.mjs)
   return pageList(process.env.WIDTH_PAGES ? "WIDTH_PAGES" : "BUTTON_PAGES", { states: false });
 }
 
@@ -425,11 +425,20 @@ export function cutOffControls() {
     let hidden = false;
     for (let x = e; x && x !== document.body; x = x.parentElement) { const xs = getComputedStyle(x); if (+xs.opacity === 0 || xs.visibility !== "visible" || x.getAttribute("aria-hidden") === "true" || x.inert) { hidden = true; break; } }
     if (hidden) continue;
+    // a fixed control (sticky add-to-cart bar, chat launcher) is never clipped by a parent, and an
+    // absolute one only by a parent that holds its containing block
+    let fixed = false;
+    for (let x = e; x && x !== document.body; x = x.parentElement) if (getComputedStyle(x).position === "fixed") { fixed = true; break; }
+    if (fixed) continue;
     for (let x = e.parentElement; x && x !== document.body && x !== document.documentElement; x = x.parentElement) {
       const xs = getComputedStyle(x);
       if (!/hidden|clip/.test(xs.overflowY)) continue;
       const b = x.getBoundingClientRect();
-      if (b.height < 2) break;
+      // a box under 100px tall is an announcement ticker turning its messages, or a collapsed panel
+      if (b.height < 100) break;
+      let escapes = false;
+      for (let y = e; y && y !== x; y = y.parentElement) if (getComputedStyle(y).position === "absolute" && y.offsetParent && !x.contains(y.offsetParent) && y.offsetParent !== x) { escapes = true; break; }
+      if (escapes) break;
       const level = r.left >= b.left - 1 && r.right <= b.right + 1;
       if (level && (r.bottom > b.bottom + 2 || r.top < b.top - 2)) {
         const lost = Math.round(Math.max(r.bottom - b.bottom, b.top - r.top, 0));
@@ -459,9 +468,11 @@ export function pictureBanners(okSelectors) {
     if (r.width < vw * 0.9 || r.width > vw * 1.1 || r.height < vh * 0.35 || r.top > vh * 1.5 || r.bottom < 0) continue;
     const cs = getComputedStyle(a);
     if (cs.visibility !== "visible" || +cs.opacity === 0) continue;
-    // the link's own pictures, and the slide it sits in when the link is a layer over a slide
-    const host = a.querySelector("img, picture, video") ? a : a.parentElement;
-    const pics = [...host.querySelectorAll("img")].filter((i) => { const q = i.getBoundingClientRect(); return q.width >= vw * 0.9 && q.height >= vh * 0.3; });
+    // words anywhere in the card or slide the link sits in count: a product card links its photo
+    // and its title separately
+    const host = a.closest('li, article, [class*="card"], [class*="cell"], [class*="slide"], [class*="item"]') || a.parentElement;
+    if (!host.contains(a)) continue;
+    const pics = [...a.querySelectorAll("img"), ...(a.querySelector("img") ? [] : host.querySelectorAll("img"))].filter((i) => { const q = i.getBoundingClientRect(); return q.width >= vw * 0.9 && q.height >= vh * 0.3; });
     if (!pics.length) continue;
     let words = false;
     const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);

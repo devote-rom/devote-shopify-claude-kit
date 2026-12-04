@@ -279,7 +279,7 @@ npm run parity -- <name>              # only states whose name contains <name>, 
 npm run carryover                     # what the live theme does that the new build must keep, before building and in every deploy
 npm run seo                           # on-page SEO on the preview, one page per type, before every handover
 npm run a11y                          # WCAG 2.2 AA (axe-core) on the preview, phone and desktop, before every handover
-npm run widths                        # buttons, chevrons, header, photo gaps, text overlaps and cut-off text, sideways scroll at 24 widths, 320px to 2560px
+npm run widths                        # buttons, chevrons, header, photo gaps, text overlaps and cut-off text, sideways scroll, picture-only banners and cut-off buttons at 32 screen sizes (real phone and iPad heights), 320px to 2560px
 npm run browsers                      # Safari's engine (desktop, iPhone, iPad), Firefox (1440px, 390px) and an Android phone, each against Chrome
 npm run visual                        # every page at four widths against the last approved screenshots
 npm run live                          # the preview against the live site: text, sections and type styles at 390px and 1440px
@@ -768,6 +768,8 @@ Each of these reached a client review once. They are here so they reach nobody e
   ("a banner is only a picture"), and a link or button its box cuts off. A merchant's own campaign
   banner that has to stay a picture goes in `design/widths.json` `"pictureLinkOk": ["selector"]`,
   with the reason in the brand's notes.
+  After updating to 1.12.0 the visual walk's 390px, 768px and 1024px pictures change once, because
+  each is now taken at a real screen's height: look at them and approve them as a new baseline.
 - **Look at every width yourself before a preview link goes to anyone.** The walk measures what it
   can name (a photo gap, a wrapped button, sideways scroll), not whether a layout looks right: on
   the same build a photo shrank into a corner under empty sky at tablet widths and passed every

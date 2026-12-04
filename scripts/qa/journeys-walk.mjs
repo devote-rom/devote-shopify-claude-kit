@@ -1251,7 +1251,7 @@ export async function runCustomers({ puppeteer, chrome, cfg, liveBase, previewBa
         for (const j of journeys) for (const viewport of j.at) {
           const l = live.journeys[j.name]?.[viewport], p = preview.journeys[j.name]?.[viewport];
           if (!l && !p) continue;
-          say(`  ${j.name} as ${c.name} at ${viewport === "desktop" ? "1440px" : "390px (phone)"}`);
+          say(`  ${j.name} as ${c.name} at ${viewport === "desktop" ? "1440px" : `${PHONE.width}x${PHONE.height} (phone)`}`);
           for (const row of compareJourney(l, p, { liveComparable: true })) {
             count[row.outcome]++;
             const why = row.outcome === "live-too" && row.liveDetail ? row.liveDetail : row.detail;
@@ -1381,7 +1381,7 @@ async function main() {
     for (const viewport of j.at) {
       const r = results[j.name]?.[viewport];
       if (!r) continue;
-      console.log(`\n${j.name} at ${viewport === "desktop" ? "1440px" : "390px (phone)"}`);
+      console.log(`\n${j.name} at ${viewport === "desktop" ? "1440px" : `${PHONE.width}x${PHONE.height} (phone)`}`);
       for (const row of compareJourney(r.live, r.preview, { liveComparable })) {
         count[row.outcome]++;
         const sides = liveComparable ? `live ${STATUS[row.live] || "-"}, preview ${STATUS[row.preview] || "-"}` : `preview ${STATUS[row.preview] || "-"}`;
