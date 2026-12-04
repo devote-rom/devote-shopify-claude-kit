@@ -37,6 +37,7 @@ import { applyCookies, ignoreLockedProfiles, onPasswordPage, settledRead } from 
 import { pageList, statusOk } from "./page-list.mjs";
 import { isMain } from "../platform.mjs";
 import { pacedGoto, pacedFetch } from "./pace.mjs";
+import { heightFor } from "./screens.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const WIDTHS = [390, 768, 1024, 1440];
@@ -183,7 +184,7 @@ async function main() {
     let page;
     try {
       page = await browser.newPage();
-      await page.setViewport({ width: w, height: 900, deviceScaleFactor: 1 });
+      await page.setViewport({ width: w, height: heightFor(w), deviceScaleFactor: 1 });
       // Infinite scroll would add a second page of results while the walk scrolls, so a later
       // page of a list is never fetched: the same first page is compared every time.
       await page.setRequestInterception(true);

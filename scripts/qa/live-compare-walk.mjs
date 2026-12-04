@@ -37,6 +37,7 @@ import { imagesDone, pagesToCheck, settle } from "./visual-walk.mjs";
 import { statusOk } from "./page-list.mjs";
 import { isMain } from "../platform.mjs";
 import { pacedGoto, pacedFetch } from "./pace.mjs";
+import { heightFor } from "./screens.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const WIDTHS = [390, 1440];
@@ -278,7 +279,7 @@ function config() {
 async function load(browser, url, { cookies, masks, tryCss, width }) {
   const page = await browser.newPage();
   try {
-    await page.setViewport({ width, height: 900, deviceScaleFactor: 1 });
+    await page.setViewport({ width, height: heightFor(width), deviceScaleFactor: 1 });
     // a later page of a list (infinite scroll) is never fetched, so both sites show the first page
     await page.setRequestInterception(true);
     page.on("request", (r) => {

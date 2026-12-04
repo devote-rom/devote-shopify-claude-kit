@@ -280,7 +280,7 @@ npm run parity -- <name>              # only states whose name contains <name>, 
 npm run carryover                     # what the live theme does that the new build must keep, before building and in every deploy
 npm run seo                           # on-page SEO on the preview, one page per type, before every handover
 npm run a11y                          # WCAG 2.2 AA (axe-core) on the preview, phone and desktop, before every handover
-npm run widths                        # buttons, chevrons, header, photo gaps, text overlaps and cut-off text, sideways scroll at 24 widths, 320px to 2560px
+npm run widths                        # buttons, chevrons, header, photo gaps, text overlaps and cut-off text, sideways scroll, picture-only banners and cut-off buttons at 32 screen sizes (real phone and iPad heights), 320px to 2560px
 npm run browsers                      # Safari's engine (desktop, iPhone, iPad), Firefox (1440px, 390px) and an Android phone, each against Chrome
 npm run visual                        # every page at four widths against the last approved screenshots
 npm run live                          # the preview against the live site: text, sections and type styles at 390px and 1440px
@@ -710,7 +710,7 @@ Each of these reached a client review once. They are here so they reach nobody e
 
 - **Phones and 1440px are not the only screens.** Laptops (990px to 1400px) and tablets (768px)
   are where a split section squeezes its text column and a long header menu runs into the icons.
-  `npm run widths` measures 24 widths, 320px to 2560px, on every page in `design/seo-pages.json`.
+  `npm run widths` measures 32 screen sizes, 320px to 2560px, on every page in `design/seo-pages.json`.
   On one build a button broke over two lines at 1000px and the menu sat under the search icon from
   768px to 1180px, and every check at 390px and 1440px passed. On another, a hero photo sized for a
   390px phone left bands down both sides from 540px to 767px (large phones, small tablets), a width
@@ -755,6 +755,22 @@ Each of these reached a client review once. They are here so they reach nobody e
   there. Firefox is downloaded once into
   `~/.cache/devote-kit/browsers` and, on a Mac, started with a fresh profile every run. Real Safari
   and the iOS Simulator are not in it yet.
+- **A phone is checked at a phone's size.** No phone shows a page 844 or 900px tall: an iPhone 15
+  or 16 is 393x852 and Safari leaves 393x659 for the page, an iPhone 16 Pro 402x681, an iPhone SE
+  375x553. Every walk takes its phone size from `scripts/qa/screens.mjs`; the widths walk checks
+  eleven real phones and four iPads at their page height. On one build a homepage slide looked
+  fine at 390x900 and lost its button on the account manager's iPhone, and every walk had passed.
+  Test by hand at these sizes too, never by dragging a desktop window narrow.
+- **A banner's words and buttons are live text, never drawn into the picture.** On the same build
+  the phone slide was one JPG with the offer, three gift tiles and the Shop button drawn in. Each
+  phone crops the picture differently, the slide's fade and dots sit over its bottom, and the
+  "button" is not a button, so no check could measure it. Build the headline, tiles and button in
+  the theme over the photo. The widths walk now fails a screen-wide link that is only a picture
+  ("a banner is only a picture"), and a link or button its box cuts off. A merchant's own campaign
+  banner that has to stay a picture goes in `design/widths.json` `"pictureLinkOk": ["selector"]`,
+  with the reason in the brand's notes.
+  After updating to 1.13.0 the visual walk's 390px, 768px and 1024px pictures change once, because
+  each is now taken at a real screen's height: look at them and approve them as a new baseline.
 - **Look at every width yourself before a preview link goes to anyone.** The walk measures what it
   can name (a photo gap, a wrapped button, sideways scroll), not whether a layout looks right: on
   the same build a photo shrank into a corner under empty sky at tablet widths and passed every
@@ -944,7 +960,7 @@ Each of these reached a client review once. They are here so they reach nobody e
 - **A full-photo section fits one screen under the sticky header.** Desktop height
   `min(<design height>, 100svh - var(--header-height))`; on phones the photo takes what the text
   panel leaves (clamp) and long copy is cut to one paragraph. Measure at 1440x900, 1280x720,
-  390x844 and 375x667 (1 Oct 2026).
+  393x659 and 375x553, the page area of an iPhone 15 and an iPhone SE (1 Oct 2026).
 - **One tap plays a YouTube film on a phone only if the player exists before the tap.** A player
   built on the tap starts after it, iOS does not count that as the visitor's gesture, and YouTube
   shows its own play button. Build the player under the poster as the card comes into view, set

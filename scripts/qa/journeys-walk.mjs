@@ -74,6 +74,7 @@ import { pageList } from "./page-list.mjs";
 import { withPreview } from "./seo-walk.mjs";
 import { isMain } from "../platform.mjs";
 import { BOT_CHECK, CATALOGUE_THROTTLED_MESSAGE, noteThrottle, pace, pacedGoto, pacedFetch } from "./pace.mjs";
+import { PHONE } from "./screens.mjs";
 
 const PRODUCT_JS = new Map();
 
@@ -83,7 +84,7 @@ const UA = "Mozilla/5.0 (Devote journeys walk)";
 const PHONE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
 export const VIEWPORTS = {
   desktop: { viewport: { width: 1440, height: 900, deviceScaleFactor: 1 }, userAgent: null },
-  phone: { viewport: { width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true }, userAgent: PHONE_UA },
+  phone: { viewport: { width: PHONE.width, height: PHONE.height, deviceScaleFactor: 1, isMobile: true, hasTouch: true }, userAgent: PHONE_UA },
 };
 export const BUILT_INS = {
   menu: { name: "header menu", at: ["desktop", "phone"] },
@@ -1252,7 +1253,7 @@ export async function runCustomers({ puppeteer, chrome, cfg, liveBase, previewBa
         for (const j of journeys) for (const viewport of j.at) {
           const l = live.journeys[j.name]?.[viewport], p = preview.journeys[j.name]?.[viewport];
           if (!l && !p) continue;
-          say(`  ${j.name} as ${c.name} at ${viewport === "desktop" ? "1440px" : "390px (phone)"}`);
+          say(`  ${j.name} as ${c.name} at ${viewport === "desktop" ? "1440px" : `${PHONE.width}x${PHONE.height} (phone)`}`);
           for (const row of compareJourney(l, p, { liveComparable: true })) {
             count[row.outcome]++;
             const why = row.outcome === "live-too" && row.liveDetail ? row.liveDetail : row.detail;
@@ -1388,7 +1389,7 @@ async function main() {
     for (const viewport of j.at) {
       const r = results[j.name]?.[viewport];
       if (!r) continue;
-      console.log(`\n${j.name} at ${viewport === "desktop" ? "1440px" : "390px (phone)"}`);
+      console.log(`\n${j.name} at ${viewport === "desktop" ? "1440px" : `${PHONE.width}x${PHONE.height} (phone)`}`);
       for (const row of compareJourney(r.live, r.preview, { liveComparable })) {
         count[row.outcome]++;
         const sides = liveComparable ? `live ${STATUS[row.live] || "-"}, preview ${STATUS[row.preview] || "-"}` : `preview ${STATUS[row.preview] || "-"}`;

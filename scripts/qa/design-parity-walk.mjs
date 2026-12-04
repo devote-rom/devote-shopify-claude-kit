@@ -20,6 +20,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import puppeteer from "puppeteer-core";
 import { Launcher } from "chrome-launcher";
 import { applyCookies, onPasswordPage } from "./preview-session.mjs";
+import { heightFor } from "./screens.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const cfg = JSON.parse(readFileSync(join(ROOT, "design/parity.json"), "utf8"));
@@ -42,7 +43,7 @@ const failures = [];
 
 async function shoot(side, s) {
   const page = await browser.newPage();
-  await page.setViewport({ width: s.width, height: s.height || 900, deviceScaleFactor: 1 });
+  await page.setViewport({ width: s.width, height: s.height || heightFor(s.width), deviceScaleFactor: 1 });
   const url = side.file ? pathToFileURL(resolve(ROOT, side.file)).href : side.url || cfg.preview;
   await applyCookies(page, url); // the storefront password, before launch; a design file is left alone
   await page.goto(url, { waitUntil: "networkidle2", timeout: 90000 });

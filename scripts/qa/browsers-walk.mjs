@@ -60,7 +60,7 @@ const MAX_SHOT = 12000; // css px of page height in a picture
 // Playwright (user agent included) when it is there.
 export const SCREENS = {
   desktop: { width: 1440, height: 900, dpr: 1, mobile: false, touch: false },
-  phone390: { width: 390, height: 844, dpr: 1, mobile: false, touch: false },
+  phone390: { width: 390, height: 664, dpr: 1, mobile: false, touch: false }, // iPhone 14: 390x844 screen, 664 of it is the page
   "iPhone 15": { width: 393, height: 659, dpr: 3, mobile: true, touch: true },
   "iPad (gen 7)": { width: 810, height: 1080, dpr: 2, mobile: true, touch: true },
   "Pixel 7": {

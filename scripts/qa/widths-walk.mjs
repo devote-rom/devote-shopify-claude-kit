@@ -1,4 +1,4 @@
-// Walk: at every width from a small phone to a 2560 screen, every button label fits on one line with
+// Walk: at every screen size from a small phone to a 2560 screen, every button label fits on one line with
 // its spaces, every dropdown chevron sits level with its label, the header menu stays clear of the
 // search, account and cart icons, no picture is drawn at a different shape from its file, no photo
 // leaves a gap in the frame it is meant to fill, no text runs over other text or sits on a picture
@@ -14,7 +14,9 @@
 // Pages: design/seo-pages.json, or WIDTH_PAGES. Steps of a multi-step form that start hidden are
 // opened and measured if they carry data-step. A page that could not be loaded is NOT CHECKED and
 // exits 1: it is never a pass. design/widths.json (optional) lists text clipped or overlapping on
-// purpose: { "cutOffOk": ["selector"], "overlapOk": ["selector"] }.
+// purpose: { "cutOffOk": ["selector"], "overlapOk": ["selector"] }, and picture-only links meant to
+// stay that way: { "pictureLinkOk": ["selector"] }. Phones and tablets are checked at the height a
+// real one shows the page (scripts/qa/screens.mjs).
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,16 +25,25 @@ import { withPreview } from "./seo-walk.mjs";
 import { isMain } from "../platform.mjs";
 import { pageList, statusOk } from "./page-list.mjs";
 import { pacedGoto, pacedFetch } from "./pace.mjs";
+import { PHONES, TABLETS } from "./screens.mjs";
 
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 // Phones to large tablets as well as laptops: a hero photo sized for 390px left bands down both
 // sides from about 420px to 767px on one build, and no width between 390 and 768 was checked.
-export const WIDTHS = [320, 360, 390, 414, 480, 540, 600, 640, 700, 767, 768, 820, 900, 990, 1024, 1100, 1180, 1280, 1300, 1366, 1440, 1600, 1920, 2560];
+// Phones and tablets at the height a real one shows the page (scripts/qa/screens.mjs), never 900px:
+// a slide that fitted at 390x900 cut its button off on a real iPhone (402x681).
+export const SIZES = [
+  ...PHONES.map(({ width, height }) => [width, height]),
+  ...[480, 540, 600, 640, 700, 767].map((w) => [w, 900]),
+  ...TABLETS.map(({ width, height }) => [width, height]),
+  ...[900, 990, 1100, 1180, 1280, 1300, 1366, 1440, 1600, 1920, 2560].map((w) => [w, 900]),
+].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+export const WIDTHS = SIZES.map(([w]) => w);
 export const BUTTONS = '.button, .button-secondary, [class*="btn"]:is(a, button)';
 
 function pagesToCheck() {
-  // one page per type only: 24 widths of every state page would be hundreds of loads (scripts/qa/pace.mjs)
+  // one page per type only: 32 screen sizes of every state page would be hundreds of loads (scripts/qa/pace.mjs)
   return pageList(process.env.WIDTH_PAGES ? "WIDTH_PAGES" : "BUTTON_PAGES", { states: false });
 }
 
@@ -398,6 +409,84 @@ export function cutOffCandidates(okSelectors) {
   return out;
 }
 
+// Runs in the page: links and buttons a parent cuts off. A control sitting inside a box that hides
+// its overflow, level with the box side to side, but running past its top or bottom, cannot be
+// seen or tapped. Exists because a homepage slide that fitted at 390x900 ran its tiles and button
+// past its bottom on a real iPhone (402x681), and nothing checked heights a phone actually has.
+// A slide waiting off to the side in a carousel sits outside its box side to side, so is not counted.
+export function cutOffControls() {
+  const out = [];
+  const label = (e) => (e.innerText || e.getAttribute("aria-label") || e.textContent || "").trim().replace(/\s+/g, " ").slice(0, 40);
+  for (const e of document.querySelectorAll('a[href], button, [role="button"], input[type="submit"]')) {
+    if (!e.getClientRects().length) continue;
+    const r = e.getBoundingClientRect(), cs = getComputedStyle(e);
+    if (r.width < 8 || r.height < 8 || cs.visibility !== "visible" || +cs.opacity === 0 || !label(e)) continue;
+    if (/rect\(0(px)?,? 0(px)?,? 0(px)?,? 0(px)?\)/.test(cs.clip) || /inset\(50%\)/.test(cs.clipPath)) continue;
+    let hidden = false;
+    for (let x = e; x && x !== document.body; x = x.parentElement) { const xs = getComputedStyle(x); if (+xs.opacity === 0 || xs.visibility !== "visible" || x.getAttribute("aria-hidden") === "true" || x.inert) { hidden = true; break; } }
+    if (hidden) continue;
+    // a fixed control (sticky add-to-cart bar, chat launcher) is never clipped by a parent, and an
+    // absolute one only by a parent that holds its containing block
+    let fixed = false;
+    for (let x = e; x && x !== document.body; x = x.parentElement) if (getComputedStyle(x).position === "fixed") { fixed = true; break; }
+    if (fixed) continue;
+    for (let x = e.parentElement; x && x !== document.body && x !== document.documentElement; x = x.parentElement) {
+      const xs = getComputedStyle(x);
+      if (!/hidden|clip/.test(xs.overflowY)) continue;
+      const b = x.getBoundingClientRect();
+      // a box under 100px tall is an announcement ticker turning its messages, or a collapsed panel
+      if (b.height < 100) break;
+      let escapes = false;
+      for (let y = e; y && y !== x; y = y.parentElement) if (getComputedStyle(y).position === "absolute" && y.offsetParent && !x.contains(y.offsetParent) && y.offsetParent !== x) { escapes = true; break; }
+      if (escapes) break;
+      const level = r.left >= b.left - 1 && r.right <= b.right + 1;
+      if (level && (r.bottom > b.bottom + 2 || r.top < b.top - 2)) {
+        const lost = Math.round(Math.max(r.bottom - b.bottom, b.top - r.top, 0));
+        out.push(`"${label(e)}" cut off by its box (${Math.min(lost, Math.round(r.height))} of ${Math.round(r.height)}px hidden)`);
+      }
+      break;
+    }
+  }
+  return out;
+}
+
+// Runs in the page: a banner that is only a picture. A link the width of the screen whose only
+// content is a picture, with no words of its own, has its headline and button drawn into the
+// image: they crop differently on every phone, sit under the theme's fades and dots, cannot be
+// read by a screen reader or Google, and the button is not a button. Exists because one build's
+// phone slide was a single JPG with the offer, three gift tiles and the Shop button drawn in. On a
+// real iPhone the box cropped it and the button sat blurred under the slide's fade; every walk
+// passed, because there was no button to measure. Build the words and the button in the theme
+// over the photo. One file names a picture that is meant to be the whole link in design/widths.json
+// "pictureLinkOk": ["selector"].
+export function pictureBanners(okSelectors) {
+  const vw = innerWidth, vh = innerHeight, out = [];
+  for (const a of document.querySelectorAll("a[href]")) {
+    if (okSelectors.length && a.closest(okSelectors.join(", "))) continue;
+    const r = a.getBoundingClientRect();
+    // a slide waiting at the side of a carousel counts too: it is the next banner a visitor sees
+    if (r.width < vw * 0.9 || r.width > vw * 1.1 || r.height < vh * 0.35 || r.top > vh * 1.5 || r.bottom < 0) continue;
+    const cs = getComputedStyle(a);
+    if (cs.visibility !== "visible" || +cs.opacity === 0) continue;
+    // words anywhere in the card or slide the link sits in count: a product card links its photo
+    // and its title separately
+    const host = a.closest('li, article, [class*="card"], [class*="cell"], [class*="slide"], [class*="item"]') || a.parentElement;
+    if (!host.contains(a)) continue;
+    const pics = [...a.querySelectorAll("img"), ...(a.querySelector("img") ? [] : host.querySelectorAll("img"))].filter((i) => { const q = i.getBoundingClientRect(); return q.width >= vw * 0.9 && q.height >= vh * 0.3; });
+    if (!pics.length) continue;
+    let words = false;
+    const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n && !words; n = walker.nextNode()) {
+      if (!n.textContent.trim() || !n.parentElement || n.parentElement.closest("script, style, noscript, template")) continue;
+      const range = document.createRange(); range.selectNodeContents(n);
+      const q = range.getBoundingClientRect(), ps = getComputedStyle(n.parentElement);
+      if (q.width > 2 && q.height > 4 && ps.visibility === "visible" && +ps.opacity > 0 && !/rect\(0/.test(ps.clip) && q.right > r.left && q.left < r.right && q.bottom > r.top && q.top < r.bottom) words = true;
+    }
+    if (!words) out.push(`a banner is only a picture, with any words and button drawn into it: ${(pics[0].currentSrc || pics[0].src || "").split("?")[0].split("/").pop()}`);
+  }
+  return out;
+}
+
 /**
  * Every in-page check above on the page as it is now, as plain-English findings (one per problem).
  * evaluate(fn, ...args) runs fn in the page: puppeteer's page.evaluate, or the browsers walk's
@@ -418,6 +507,8 @@ export async function pageFindings(evaluate, cfg = {}) {
   const stray = new Set((await evaluate(designedOverlay, onPics.map(([t, p]) => [t.n, p.i]))).map((x) => x.join(",")));
   for (const [t, p] of onPics) if (stray.has(`${t.n},${p.i}`)) found.push(`text sits on a picture: "${t.s}" on ${p.s}`);
   for (const x of new Set(cutOff(await evaluate(cutOffCandidates, cfg.cutOffOk || [])).map((x) => x.s))) found.push(`text cut off: "${x}"`);
+  for (const msg of new Set(await evaluate(pictureBanners, cfg.pictureLinkOk || []))) found.push(msg);
+  for (const msg of new Set(await evaluate(cutOffControls))) found.push(`button or link ${msg.replace(/\d+ of \d+px/, "N px")}`);
   const wide = await evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   if (wide > 1) found.push("page scrolls sideways");
   return [...new Set(found)];
@@ -442,32 +533,33 @@ async function main() {
         if (!browser.connected) browser = await puppeteer.launch({ executablePath: chrome, headless: true });
         page = await browser.newPage();
         await applyCookies(page, base.toString());
-      } catch (e) { unchecked += WIDTHS.length; console.log(`NOT CHECKED ${path}: ${e.message}`); continue; }
+      } catch (e) { unchecked += SIZES.length; console.log(`NOT CHECKED ${path}: ${e.message}`); continue; }
       const found = {};
       let read = 0;
-      for (const w of WIDTHS) {
-        const res = await page.setViewport({ width: w, height: 900, deviceScaleFactor: 1 })
+      for (const [vw, vh] of SIZES) {
+        const w = `${vw}x${vh}`;
+        const res = await page.setViewport({ width: vw, height: vh, deviceScaleFactor: 1 })
           .then(() => pacedGoto(page, withPreview(path, base), { waitUntil: "load", timeout: 90000 })).catch((e) => ({ error: e.message }));
-        if (res?.error || (res && res.status && !statusOk(path, res.status()))) { unchecked++; console.log(`NOT CHECKED ${path} at ${w}px: ${res.error || res.status()}`); continue; }
-        if (onPasswordPage(page.url())) { unchecked++; console.log(`NOT CHECKED ${path} at ${w}px: the store password page came back, not the page (set .storefront-password or STOREFRONT_PASSWORD)`); continue; }
+        if (res?.error || (res && res.status && !statusOk(path, res.status()))) { unchecked++; console.log(`NOT CHECKED ${path} at ${w}: ${res.error || res.status()}`); continue; }
+        if (onPasswordPage(page.url())) { unchecked++; console.log(`NOT CHECKED ${path} at ${w}: the store password page came back, not the page (set .storefront-password or STOREFRONT_PASSWORD)`); continue; }
         const { data, error } = await settledRead(() => page.url(), () => pageFindings((fn, ...args) => page.evaluate(fn, ...args), cfg), path);
-        if (error) { unchecked++; console.log(`NOT CHECKED ${path} at ${w}px: ${error}`); continue; }
+        if (error) { unchecked++; console.log(`NOT CHECKED ${path} at ${w}: ${error}`); continue; }
         read++;
         for (const msg of data) (found[msg] ||= []).push(w);
         if (process.env.WIDTH_SHOTS) {
           const { mkdirSync } = await import("node:fs");
           mkdirSync(process.env.WIDTH_SHOTS, { recursive: true });
           const slug = (path.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "home").slice(0, 60);
-          await page.screenshot({ path: join(process.env.WIDTH_SHOTS, `${slug}-${String(w).padStart(4, "0")}.png`) });
+          await page.screenshot({ path: join(process.env.WIDTH_SHOTS, `${slug}-${String(vw).padStart(4, "0")}x${vh}.png`) });
         }
       }
       const bad = Object.entries(found);
       fails += bad.length;
-      if (read) console.log(bad.length ? `FAIL ${path}\n${bad.map(([l, ws]) => `     ${l} at ${ws.join(", ")}px`).join("\n")}` : `ok   ${path}${read < WIDTHS.length ? ` (at the ${read} of ${WIDTHS.length} widths that could be read)` : ""}`);
+      if (read) console.log(bad.length ? `FAIL ${path}\n${bad.map(([l, ws]) => `     ${l} at ${ws.join(", ")}`).join("\n")}` : `ok   ${path}${read < SIZES.length ? ` (at the ${read} of ${SIZES.length} sizes that could be read)` : ""}`);
       await page.close().catch(() => {});
     }
   } finally { await browser.close().catch(() => {}); }
-  console.log(`\n${fails} FAIL, ${unchecked} not checked (${WIDTHS.length} widths from ${WIDTHS[0]}px to ${WIDTHS.at(-1)}px).`);
+  console.log(`\n${fails} FAIL, ${unchecked} not checked (${SIZES.length} screen sizes, ${SIZES[0].join("x")} to ${SIZES.at(-1).join("x")}, phones and tablets at their real page height).`);
   process.exit(fails || unchecked ? 1 : 0);
 }
 
