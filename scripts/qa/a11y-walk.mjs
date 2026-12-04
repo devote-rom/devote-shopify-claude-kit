@@ -25,13 +25,14 @@ import { isMain } from "../platform.mjs";
 import { pageTypeOf, withPreview } from "./seo-walk.mjs";
 import { pageList, statusOk } from "./page-list.mjs";
 import { pacedGoto, pacedFetch } from "./pace.mjs";
+import { PHONE } from "./screens.mjs";
 
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const BASELINE = join(ROOT, "scripts", "qa", "a11y-baseline.json");
 const OPTIONS = join(ROOT, "design", "a11y.json");
 export const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
-export const WIDTHS = [["phone", 390, 844], ["desktop", 1440, 900]];
+export const WIDTHS = [["phone", PHONE.width, PHONE.height], ["desktop", 1440, 900]];
 const BLOCKING = new Set(["critical", "serious"]);
 const BRAND_CONTRAST_FLOOR = 3;
 const LOW_CONTRAST = "color-contrast-below-3";

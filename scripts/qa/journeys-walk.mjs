@@ -72,6 +72,7 @@ import { pageList } from "./page-list.mjs";
 import { withPreview } from "./seo-walk.mjs";
 import { isMain } from "../platform.mjs";
 import { BOT_CHECK, CATALOGUE_THROTTLED_MESSAGE, noteThrottle, pace, pacedGoto, pacedFetch } from "./pace.mjs";
+import { PHONE } from "./screens.mjs";
 
 const PRODUCT_JS = new Map();
 
@@ -81,7 +82,7 @@ const UA = "Mozilla/5.0 (Devote journeys walk)";
 const PHONE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
 export const VIEWPORTS = {
   desktop: { viewport: { width: 1440, height: 900, deviceScaleFactor: 1 }, userAgent: null },
-  phone: { viewport: { width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true }, userAgent: PHONE_UA },
+  phone: { viewport: { width: PHONE.width, height: PHONE.height, deviceScaleFactor: 1, isMobile: true, hasTouch: true }, userAgent: PHONE_UA },
 };
 export const BUILT_INS = {
   menu: { name: "header menu", at: ["desktop", "phone"] },
