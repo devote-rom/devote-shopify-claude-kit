@@ -1,8 +1,8 @@
 // The one command that checks this repo: theme check, then every guard.
 //
 // A guard is any *.mjs in scripts/qa except this file, ship-gate.mjs (a hook,
-// not a guard), find-state-pages.mjs (npm run pages, which reads the live store)
-// and anything *-walk.mjs (needs a browser or a live store, so it is run by
+// not a guard), find-state-pages.mjs (npm run pages, which reads the live store),
+// catalogue.mjs (reads the store's products; setup runs it) and anything *-walk.mjs (needs a browser or a live store, so it is run by
 // hand). A guard fails by exiting non-zero and printing why.
 //
 // Nothing here ever reports a pass for a check that did not run. A missing
@@ -19,7 +19,7 @@ import { themeCheckFiles } from "../shopify-json.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 // find-state-pages.mjs calls the store, and qa runs on every push with no network: on 30 Nov 2026 a
 // 429 after a deploy's walks failed it and blocked the push. Deploy runs it when the file needs it.
-const SKIP = new Set(["run-all.mjs", "ship-gate.mjs", "find-state-pages.mjs"]);
+const SKIP = new Set(["run-all.mjs", "ship-gate.mjs", "find-state-pages.mjs", "catalogue.mjs"]);
 const notRun = [];
 const failed = [];
 

@@ -63,7 +63,9 @@
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyCookies, cookieHeader, onPasswordPage } from "./preview-session.mjs";
+import { applyCookies, cookieHeader, onPasswordPage, servesShopify } from "./preview-session.mjs";
+import { AUTH_COMMAND, catalogueNote, readCatalogue } from "./catalogue.mjs";
+import { deployTarget } from "../approval.mjs";
 import {
   afterLogin, compareWithGuest, comparePrices, customerVerdict, loginKind, maskOnPage, NEW_ACCOUNTS, newAccountsAt,
   readShownPrice, redact, resolveCredentials, validateCustomers,
@@ -857,7 +859,7 @@ async function chooseVariant(ctx, from, to, optionNames) {
 async function productJourney(ctx) {
   const { page, data } = ctx;
   const p = data.variantProduct;
-  if (!p) { await ctx.step("a product with more than one variant", async () => ({ status: "none", detail: "none of the first 50 products has two variants in stock" })); return; }
+  if (!p) { await ctx.step("a product with more than one variant", async () => ({ status: "none", detail: "no product in the catalogue has two variants in stock" })); return; }
   await ctx.goto(`/products/${p.handle}`);
   const shownId = async () => page.evaluate(() => (document.querySelector('form[action*="/cart/add"] [name="id"]') || {}).value || new URLSearchParams(location.search).get("variant"));
   const pick = pickVariantChange(p, await shownId());
@@ -908,7 +910,7 @@ async function productJourney(ctx) {
 
 async function cartJourney(ctx) {
   const { page, data } = ctx;
-  if (!data.buy) { await ctx.step("a product in stock", async () => ({ status: "none", detail: "none of the first 50 products is in stock" })); return; }
+  if (!data.buy) { await ctx.step("a product in stock", async () => ({ status: "none", detail: "no product in the catalogue is in stock" })); return; }
   const handle = data.buy.handle;
   await ctx.goto(`/products/${handle}?variant=${data.buyVariant.id}`);
   const countShown = async () => { const h = await ctx.find("cartCount", { mode: "laid", text: null }); return h ? h.evaluate((e) => e.dataset.cartCount ?? e.textContent) : null; };
@@ -956,7 +958,7 @@ async function cartJourney(ctx) {
 
 async function checkoutJourney(ctx) {
   const { page, data } = ctx;
-  if (!data.buy) { await ctx.step("a product in stock", async () => ({ status: "none", detail: "none of the first 50 products is in stock" })); return; }
+  if (!data.buy) { await ctx.step("a product in stock", async () => ({ status: "none", detail: "no product in the catalogue is in stock" })); return; }
   await ctx.goto("/cart");
   await page.evaluate((id) => fetch("/cart/add.js", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ items: [{ id, quantity: 1 }] }) }), data.buyVariant.id);
   await ctx.goto("/cart");
@@ -1297,22 +1299,28 @@ async function json(url, headers = {}) {
   return r.json();
 }
 
+// The products to test come from the catalogue every walk shares (scripts/qa/catalogue.mjs): the
+// Admin API, or the storefront's products.json without store auth. The live site counts as a
+// Shopify store to compare with when its own address answers as one.
 async function storeData(liveBase, previewBase) {
-  const tries = [[liveBase, {}], [previewBase, cookieHeader() ? { cookie: cookieHeader() } : {}]];
-  let lastErr;
-  for (const [b, headers] of tries) {
-    try {
-      const { products } = await json(new URL("/products.json?limit=50", b.origin), headers);
-      const all = await json(new URL("/collections/all/products.json?limit=1", b.origin), headers).catch(() => ({ products }));
-      const seoFile = join(ROOT, "design", "seo-pages.json");
-      const pages = existsSync(seoFile) ? JSON.parse(readFileSync(seoFile, "utf8")).pages || [] : [];
-      const collection = pages.find((p) => /^\/collections\/[^/?]+/.test(p) && !/FILL-IN/.test(p))?.split("?")[0] || "/collections/all";
-      const handle = collection.split("/")[2];
-      const inColl = await json(new URL(`/collections/${handle}/products.json?limit=250`, b.origin), headers).then((j) => j.products.length, () => null);
-      return { from: b.origin, ...pickProducts(products), searchWord: searchWord(all.products?.[0]?.title), collection, collectionTotal: inColl, liveIsShopify: b === liveBase };
-    } catch (e) { lastErr = e; }
-  }
-  throw lastErr;
+  const store = process.env.SHOPIFY_STORE || deployTarget().store;
+  const cookie = cookieHeader();
+  const cat = await readCatalogue({ store, bases: [{ base: liveBase.origin }, { base: previewBase.origin, cookie }] });
+  if (!cat.ok) throw new Error(`${cat.miss}. Run this once so the walks can read the Admin API: ${AUTH_COMMAND(store)}`);
+  const note = catalogueNote(cat, store);
+  if (note) console.log(note + "\n");
+  const seoFile = join(ROOT, "design", "seo-pages.json");
+  const pages = existsSync(seoFile) ? JSON.parse(readFileSync(seoFile, "utf8")).pages || [] : [];
+  const collection = pages.find((p) => /^\/collections\/[^/?]+/.test(p) && !/FILL-IN/.test(p))?.split("?")[0] || "/collections/all";
+  const handle = collection.split("/")[2];
+  const liveIsShopify = (await servesShopify(liveBase.host)) === true;
+  // How many products the collection shows: every listed product for "all", else the storefront's own
+  // count (the Admin API's count includes products not on the online store), from live once it is on
+  // Shopify and from the preview before launch. Unknown stays null.
+  const [countBase, countHeaders] = liveIsShopify ? [liveBase.origin, {}] : [previewBase.origin, cookie ? { cookie } : {}];
+  const inColl = handle === "all" && !cat.capped ? cat.products.length
+    : await json(new URL(`/collections/${handle}/products.json?limit=250`, countBase), countHeaders).then((j) => j.products.length, () => null);
+  return { ...pickProducts(cat.products), searchWord: searchWord(cat.products[0]?.title), collection, collectionTotal: inColl, liveIsShopify };
 }
 
 function loadConfig() {

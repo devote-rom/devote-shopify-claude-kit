@@ -7,7 +7,8 @@
 // 115 on exactly those pages, which the walks never opened.
 //
 // design/state-pages.json holds those state pages for the brand. `npm run pages` finds them from the
-// live store's public products.json and collections.json (two requests) and writes the file; deploy
+// store's catalogue (scripts/qa/catalogue.mjs: the Admin API, or products.json without store auth)
+// and writes the file; deploy
 // runs it when the file is missing or more than 30 days old. Commit it, and edit it by hand when a
 // better example exists (each entry says why it is there).
 //
@@ -74,7 +75,7 @@ export function stateAgeDays({ file = STATE_FILE, now = Date.now() } = {}) {
 }
 
 /**
- * The state pages worth checking, picked from the store's public products.json and collections.json.
+ * The state pages worth checking, picked from the store's catalogue (products.json shape).
  * Each pick says why, so a person can swap it for a better one.
  */
 export function pickStatePages(products = [], collections = []) {

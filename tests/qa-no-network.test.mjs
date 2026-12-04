@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,6 +33,9 @@ test("npm run qa does not look for state pages on the store, and leaves design/s
     const env = { ...GIT_ENV, WALK_PACE_MS: "0", PATH: dirname(execFileSync(process.platform === "win32" ? "where" : "which", ["git"], { encoding: "utf8" }).split(/\r?\n/)[0]) };
     const out = spawnSync(process.execPath, [join(repo, "scripts", "qa", "run-all.mjs")], { cwd: repo, env, encoding: "utf8" }).stdout;
     assert.doesNotMatch(out, /find-state-pages|sold-out, sale and other product states/, out);
+    // catalogue.mjs reads the store's products (setup and the walks run it), so it is not a guard either.
+    assert.doesNotMatch(out, /catalogue\.mjs|Catalogue:/, out);
     assert.equal(readFileSync(join(repo, "design", "state-pages.json"), "utf8"), state);
+    assert.equal(existsSync(join(repo, "parity", "catalogue.json")), false);
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
