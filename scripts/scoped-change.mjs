@@ -15,8 +15,14 @@
 // section groups, the header, footer, cart drawer, product card or price, an asset layout loads, a
 // change that reaches more than MAX_TEMPLATE_KINDS kinds of template (product, collection, page...), or a
 // file no page can be found for.
-// Asset data files (JSON and the like, fetched by a script, never drawn) need no page walks: they
-// must parse, and the QA pass lists them as "data only, check the data".
+// A walked page must be proven to render its template: a default template whose kind also has
+// alternates (page.json beside page.about.json) needs its page named in design/template-pages.json,
+// because /pages/x in the lists may use page.about. Any template or settings JSON that differs from
+// live (the theme editor's work: colours, fonts, sections) takes the full run too.
+// Asset data files (JSON and the like) are followed like any asset. One no theme file names (its URL is
+// built by a script) needs no page walks: it must parse, and the QA pass lists it as "data only, check
+// the data". Journeys run for any change on a product, collection, cart or search page, and speed for
+// any asset change or a changed section with its own CSS or JS, whatever the changed lines say.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { FIXED_STATE_PAGES, MISSING_PATH } from "./qa/page-list.mjs";
@@ -24,9 +30,13 @@ import { FORM_APP_SCRIPTS, FORM_HOSTS } from "./qa/forms-walk.mjs";
 import { MONEY } from "./small-change.mjs";
 
 export const MAX_TEMPLATE_KINDS = 4;
-const DIRS = ["layout", "sections", "snippets", "blocks", "templates", "templates/customers", "assets"];
+const DIRS = ["layout", "sections", "snippets", "blocks", "templates", "templates/customers", "templates/metaobject", "assets"];
 const TEXT = /\.(liquid|json|css|js|mjs|scss|svg)$/i;
-const DATA_ONLY = /^assets\/.*\.(json|txt|csv|xml|geojson|pdf)(\.liquid)?$/i;
+// .json.liquid is code (Liquid runs in it), never data
+const DATA_ONLY = /^assets\/.*\.(json|txt|csv|xml|geojson|pdf)$/i;
+// Kinds of page where a shopper clicks through: any change on them runs the journeys walk.
+const SHOPPING = new Set(["product", "collection", "list-collections", "cart", "search"]);
+const INLINE_CODE = /\{%-?\s*(style|stylesheet|javascript)\b|<style\b|<script\b/i;
 const SHARED = /(^|[-_.])(header|footer|cart[-_]?drawer|mini[-_]?cart|cart[-_]?notification|cards?|prices?)([-_.]|$)/i;
 const SHARED_WHAT = "a shared piece (header, footer, cart drawer, product card or price) on many pages";
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
@@ -62,7 +72,12 @@ export function themeGraph(root) {
     for (const m of text.matchAll(/\b(?:render|include)\s+['"]([^'"]+)['"]/g)) link(`snippets/${m[1]}.liquid`, f);
     for (const m of text.matchAll(/\bsection\s+['"]([^'"]+)['"]/g)) link(`sections/${m[1]}.liquid`, f);
     for (const m of text.matchAll(/\bsections\s+['"]([^'"]+)['"]/g)) link(`sections/${m[1]}.json`, f);
-    for (const m of text.matchAll(/\bcontent_for\s+['"]block['"]\s*,\s*type\s*:\s*['"]([^'"]+)['"]/g)) link(`blocks/${m[1]}.liquid`, f);
+    // type: may come after id: or on a later line; the arguments run to the tag's end (or on, in a
+    // {% liquid %} block, which only adds links: more pages, never fewer)
+    for (const m of text.matchAll(/\bcontent_for\s+['"]block['"]([^%]*)/g)) {
+      const type = m[1].match(/\btype\s*:\s*['"]([^'"]+)['"]/);
+      if (type) link(`blocks/${type[1]}.liquid`, f);
+    }
   }
   // An asset is loaded by name ('x.css' | asset_url, url(x.woff2) in a stylesheet). Looked up only for
   // the assets a change reaches, since scanning every file for every asset is slow on a big theme.
@@ -75,6 +90,8 @@ export function themeGraph(root) {
   const cache = new Map();
   return {
     has: (f) => f in files,
+    templates: Object.keys(files).filter((f) => f.startsWith("templates/")).map(templateName),
+    text: (f) => files[f] ?? null,
     parentsOf(f) {
       if (!f.startsWith("assets/")) return [...(parents.get(f) || [])];
       if (!cache.has(f)) cache.set(f, assetParents(f));
@@ -86,6 +103,8 @@ export function themeGraph(root) {
 // "product.rv" from templates/product.rv.json; "cart.app.json" from templates/cart.app.json.liquid, a data view.
 const templateName = (f) => f.replace(/^templates\//, "").replace(/\.json$|\.liquid$/, "");
 const DATA_VIEW = /\.(json|js|xml|txt|css)$/;
+// The alternates of a default template: page.about and page.x for page. None for an alternate itself.
+const alternatesOf = (names, t) => (t.includes(".") ? [] : names.filter((n) => n.startsWith(`${t}.`)).sort());
 
 /** Up from one file to the templates that render it, or why it is shared. */
 function reach(graph, start) {
@@ -140,15 +159,18 @@ export function readPageLists(root) {
  * alternate template nobody listed in design/template-pages.json is opened with ?view=<suffix> on its
  * kind's page, which Shopify draws with that template whatever the resource is assigned.
  */
-export function templatePages(template, { seo = [], states = [], map = {} } = {}) {
+export function templatePages(template, { seo = [], states = [], map = {}, alternates = [] } = {}) {
   const listed = [].concat(map[template] || []).filter(real);
   if (listed.length) return { all: listed, seo: listed, one: listed[0] };
   const dot = template.indexOf(".");
   if (dot > 0) {
-    const kind = templatePages(template.slice(0, dot), { seo, states, map }).one;
+    // ?view= draws the template whatever the resource is assigned, so any page of the kind will do
+    const kind = [...seo, ...states, ...Object.values(map).flat()].find((p) => real(p) && templateOfPath(p) === template.slice(0, dot));
     const page = kind && `${kind}${kind.includes("?") ? "&" : "?"}view=${encodeURIComponent(template.slice(dot + 1))}`;
     return { all: page ? [page] : [], seo: [], one: page };
   }
+  // A page of this kind in the lists may be assigned one of the alternates, so it proves nothing
+  if (alternates.length) return { all: [], seo: [], one: undefined, alternates };
   const elsewhere = new Set(Object.entries(map).filter(([t]) => t !== template).flatMap(([, v]) => [].concat(v)));
   const pick = (list) => list.filter((p) => templateOfPath(p) === template && !elsewhere.has(p));
   const s = pick(seo);
@@ -177,33 +199,46 @@ export function dataErrors(root, changes) {
   });
 }
 
+/** Editor-owned files (template, settings, section group JSON) whose copy in any of dirs differs from live's. */
+export function editorDiffers(liveDir, dirs, files) {
+  const same = (a, b) => readFileSync(a).equals(readFileSync(b));
+  return [...new Set(files)].sort().filter((f) => existsSync(join(liveDir, f)) && dirs.some((d) => existsSync(join(d, f)) && !same(join(d, f), join(liveDir, f))));
+}
+
 /**
- * The scoped plan for the changes against live (the shape small-change.mjs reads).
+ * The scoped plan for the changes against live (the shape small-change.mjs reads). editorDiff: the
+ * editor-owned files that differ from live (editorDiffers).
  * @returns {{ full: true, why: string } | { full: false, templates: string[], pages: { all: string[], seo: string[], one: string[] }, dataOnly: string[], walks: { journeys: boolean, forms: boolean, speed: boolean } }}
  */
-export function scopeChange({ root, changes, graph = themeGraph(root), lists = readPageLists(root) }) {
+export function scopeChange({ root, changes, editorDiff = [], graph = themeGraph(root), lists = readPageLists(root) }) {
   const full = (why) => ({ full: true, why });
+  if (editorDiff.length) return full(`${editorDiff[0]} differs from live${editorDiff.length > 1 ? ` (and ${editorDiff.length - 1} more editor file(s))` : ""}: template and settings JSON can change any page`);
   if (!changes.length) return full("nothing differs from live, so there is nothing to scope");
   const from = new Map(), dataOnly = [], text = [];
-  let assets = false;
+  let speed = false;
   for (const c of changes) {
     const shared = sharedPath(c.path);
     if (shared) return full(shared);
-    if (DATA_ONLY.test(c.path)) { dataOnly.push(c.path); continue; }
     if (c.error) return full(`${c.path} could not be compared with live (${c.error})`);
+    const data = DATA_ONLY.test(c.path);
     const r = reach(graph, c.path);
     if (r.shared) return full(r.shared);
-    if (!r.templates.length) return full(c.path.startsWith("assets/") ? `${c.path} is not loaded by name from any section, snippet, block or template, so the pages that show it are not known` : `${c.path} is not rendered by any template, so the pages that show it are not known`);
+    if (!r.templates.length) {
+      if (data) { dataOnly.push(c.path); continue; }
+      return full(c.path.startsWith("assets/") ? `${c.path} is not loaded by name from any section, snippet, block or template, so the pages that show it are not known` : `${c.path} is not rendered by any template, so the pages that show it are not known`);
+    }
     for (const t of r.templates) if (!from.has(t)) from.set(t, c.path);
-    if (c.path.startsWith("assets/")) assets = true;
-    text.push(c.path, ...changedText(root, c));
+    if (c.path.startsWith("assets/") && !data) speed = true;
+    if (/\.liquid$/.test(c.path) && INLINE_CODE.test(graph.text(c.path) || "")) speed = true;
+    text.push(c.path, ...(data ? [] : changedText(root, c)));
   }
   const kinds = [...new Set([...from.keys()].map((t) => t.split(".")[0]))].sort();
   if (kinds.length > MAX_TEMPLATE_KINDS) return full(`the change reaches ${kinds.length} kinds of template (${kinds.join(", ")}), more than ${MAX_TEMPLATE_KINDS}, so it is shared`);
   const pages = { all: [], seo: [], one: [] };
   for (const t of [...from.keys()].sort()) {
     if (DATA_VIEW.test(t)) return full(`${from.get(t)} is on templates/${t}, a view a script or app fetches, not a page the walks can open`);
-    const tp = templatePages(t, lists);
+    const tp = templatePages(t, { ...lists, alternates: alternatesOf(graph.templates, t) });
+    if (tp.alternates) return full(`${from.get(t)} is on templates/${t}, which has alternate templates (${tp.alternates.join(", ")}), so a ${t} page in the lists may use one of those: name a page that uses ${t} in design/template-pages.json`);
     if (!tp.all.length) return full(`${from.get(t)} is on templates/${t}, and no page in design/seo-pages.json or design/state-pages.json uses it: add one to design/template-pages.json`);
     pages.all.push(...tp.all); pages.seo.push(...tp.seo); pages.one.push(tp.one);
   }
@@ -211,7 +246,11 @@ export function scopeChange({ root, changes, graph = themeGraph(root), lists = r
   const lines = text.join("\n");
   return {
     full: false, templates: [...from.keys()].sort(), pages, dataOnly,
-    walks: { journeys: MONEY.test(lines) || JOURNEY.test(lines), forms: FORM.test(lines), speed: assets || MEDIA.test(lines) },
+    walks: {
+      journeys: MONEY.test(lines) || JOURNEY.test(lines) || [...from.keys()].some((t) => SHOPPING.has(t.split(".")[0])),
+      forms: FORM.test(lines),
+      speed: speed || MEDIA.test(lines),
+    },
   };
 }
 
@@ -252,6 +291,16 @@ export function scopedNotRun(plan, { prelaunch = false, statesMissing = false } 
   if (!plan.walks.forms || !all.length) out.push("forms (no form changed)");
   out.push(plan.walks.speed && all.length ? `speed ${except(one)}` : "speed (no image, video, CSS or JS change on these pages)");
   if (statesMissing) out.push("sold-out, sale and other state pages (design/state-pages.json is missing, incomplete or over 30 days old: npm run pages)");
-  if (plan.dataOnly.length) out.push(`data only, check the data: ${plan.dataOnly.join(", ")}`);
+  if (plan.dataOnly.length) out.push(dataOnlyLine(plan));
+  return out;
+}
+
+const dataOnlyLine = (plan) => `data only, check the data: ${plan.dataOnly.join(", ")} (no theme file names ${plan.dataOnly.length > 1 ? "them" : "it"}, so no page walk opened ${plan.dataOnly.length > 1 ? "them" : "it"})`;
+
+/** What the deploy output says about the scoped run beyond what was left out. */
+export function scopedNotes(plan) {
+  const out = [];
+  if (plan.walks.forms && plan.pages.all.length) out.push("forms reads the homepage and every page in the live sitemap, not only the pages above, so it takes as long as in a full run");
+  if (plan.dataOnly.length) out.push(dataOnlyLine(plan));
   return out;
 }

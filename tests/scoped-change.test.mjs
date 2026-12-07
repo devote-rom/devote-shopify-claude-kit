@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { MAX_TEMPLATE_KINDS, dataErrors, scopeChange, scopedNotRun, scopedWalks, templateOfPath } from "../scripts/scoped-change.mjs";
+import { MAX_TEMPLATE_KINDS, dataErrors, editorDiffers, scopeChange, scopedNotes, scopedNotRun, scopedWalks, templateOfPath } from "../scripts/scoped-change.mjs";
 import { qaPassVerdict } from "../scripts/qa-pass.mjs";
 
 const KIT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -78,8 +78,11 @@ test("a section used by one template is checked on that template's pages only, w
   assert.deepEqual(p.pages.all, ["/products/tee", "/products/sold-out-tee"]);
   assert.deepEqual(p.pages.seo, ["/products/tee"]);
   assert.deepEqual(p.pages.one, ["/products/tee"]);
-  assert.deepEqual(p.walks, { journeys: false, forms: false, speed: false });
-  assert.deepEqual(labels(scopedWalks(p, URLS)), ["SEO", "accessibility", "widths", "Safari, Firefox and phones", "visual", "live comparison"]);
+  assert.deepEqual(p.walks, { journeys: true, forms: false, speed: false }, "a product page change runs journeys whatever the lines say");
+  assert.deepEqual(labels(scopedWalks(p, URLS)), ["SEO", "accessibility", "widths", "Safari, Firefox and phones", "visual", "live comparison", "journeys"]);
+  const about = plan([edit("sections/rich-text.liquid", ["<p></p>"])]);
+  assert.deepEqual(about.walks, { journeys: false, forms: false, speed: false });
+  assert.deepEqual(labels(scopedWalks(about, URLS)), ["SEO", "accessibility", "widths", "Safari, Firefox and phones", "visual", "live comparison"]);
 });
 
 test("a snippet rendered by sections on two templates is checked on both", () => {
@@ -164,11 +167,103 @@ test("alternate templates count as their kind, and one nobody listed is opened w
   assert.equal(unlisted.full, false, unlisted.why);
   assert.deepEqual(unlisted.pages, { all: ["/pages/contact?view=unvisited"], seo: [], one: ["/pages/contact?view=unvisited"] });
   const extra = { "templates/product.quick.json": '{"sections":{"s":{"type":"specs"}},"order":["s"]}', "templates/product.gift.json": '{"sections":{"s":{"type":"specs"}},"order":["s"]}' };
-  const p = plan([edit("sections/specs.liquid", ["<p></p>"])], extra);
+  const mapped = { ...extra, "design/template-pages.json": JSON.stringify({ "page.about": "/pages/about", product: "/products/tee" }) };
+  const p = plan([edit("sections/specs.liquid", ["<p></p>"])], mapped);
   assert.equal(p.full, false, p.why);
   assert.deepEqual(p.templates, ["product", "product.gift", "product.quick"]);
   assert.deepEqual(p.pages.one, ["/products/tee", "/products/tee?view=gift", "/products/tee?view=quick"]);
   assert.deepEqual(p.pages.seo, ["/products/tee"], "a ?view= page is not one for search engines");
+});
+
+test("a default template whose kind has alternates is walked only on a page named for it", () => {
+  const extra = { "templates/page.json": '{"sections":{"m":{"type":"main-page"}},"order":["m"]}', "sections/main-page.liquid": "<div></div>" };
+  const unproven = plan([edit("sections/main-page.liquid", ["<p></p>"])], extra);
+  assert.equal(unproven.full, true, "/pages/contact may use page.about or page.unvisited");
+  assert.match(unproven.why, /^sections\/main-page\.liquid is on templates\/page, which has alternate templates \(page\.about, page\.unvisited\).*design\/template-pages\.json/);
+  const named = plan([edit("sections/main-page.liquid", ["<p></p>"])], { ...extra, "design/template-pages.json": JSON.stringify({ "page.about": "/pages/about", page: "/pages/contact" }) });
+  assert.equal(named.full, false, named.why);
+  assert.deepEqual(named.pages.all, ["/pages/contact"]);
+  const alt = plan([edit("sections/specs.liquid", ["<p></p>"])], { "templates/product.quick.json": '{"sections":{"m":{"type":"main-product"}},"order":["m"]}' });
+  assert.equal(alt.full, true, "a product page in the lists may use product.quick");
+  assert.match(alt.why, /templates\/product, which has alternate templates \(product\.quick\)/);
+});
+
+test("content_for 'block' is read with type: anywhere in its arguments", () => {
+  const extra = { "sections/header.liquid": "<header>{% render 'menu' %}{% content_for 'block', id: 'promo-1', type: 'promo' %}</header>", "blocks/promo.liquid": "<p></p>",
+    "templates/index.json": '{"sections":{"hero":{"type":"hero","blocks":{"q":{"type":"quote"},"p":{"type":"promo"}}}},"order":["hero"]}' };
+  const p = plan([edit("blocks/promo.liquid", ["<p>new</p>"])], extra);
+  assert.equal(p.full, true, "the header renders it on every page");
+  assert.match(p.why, /reaches sections\/header\.liquid/);
+  const liquidTag = plan([edit("blocks/promo.liquid", ["x"])], { ...extra, "sections/header.liquid": "{% liquid\n  content_for 'block',\n    id: 'promo-1',\n    type: 'promo'\n%}" });
+  assert.equal(liquidTag.full, true, "arguments on later lines");
+});
+
+test("an asset only named by a computed name cannot be mapped and takes the full run", () => {
+  const extra = { "sections/specs.liquid": "{% assign icon = 'icon-' | append: name | append: '.svg' %}{{ icon | asset_url | image_tag }}", "assets/icon-star.svg": "<svg></svg>" };
+  const p = plan([edit("assets/icon-star.svg", ["<svg><path/></svg>"])], extra);
+  assert.equal(p.full, true);
+  assert.match(p.why, /^assets\/icon-star\.svg is not loaded by name/);
+});
+
+test("a data file is followed like any asset: shared, on one template, or named nowhere", () => {
+  const inLayout = plan([edit("assets/postcodes-2.json", ["x"])], { "layout/theme.liquid": THEME["layout/theme.liquid"] + "<script>window.pc = {{ 'postcodes-2.json' | asset_url | json }}</script>" });
+  assert.equal(inLayout.full, true);
+  assert.match(inLayout.why, /^assets\/postcodes-2\.json reaches layout\/theme\.liquid/);
+  const onProduct = plan([edit("assets/postcodes-2.json", ["x"])], { "assets/calc.js": "fetch(window.base + 'postcodes-2.json')", "sections/specs.liquid": "{{ 'calc.js' | asset_url | script_tag }}" });
+  assert.equal(onProduct.full, false, onProduct.why);
+  assert.deepEqual(onProduct.templates, ["product"]);
+  assert.deepEqual(onProduct.dataOnly, []);
+  assert.equal(onProduct.walks.journeys, true, "the script that reads it is on the product page");
+  const liquidData = plan([edit("assets/rates.json.liquid", ["x"])], { "assets/rates.json.liquid": "{{ shop.name | json }}" });
+  assert.equal(liquidData.full, true, "a .json.liquid asset is code, and nothing names it");
+  assert.match(liquidData.why, /^assets\/rates\.json\.liquid is not loaded by name/);
+});
+
+test("any editor-owned file that differs from live takes the full run", () => {
+  const p = plan([edit("sections/specs.liquid", ["<p></p>"])]);
+  assert.equal(p.full, false);
+  withTheme((root) => {
+    const q = scopeChange({ root, changes: [edit("sections/specs.liquid", ["<p></p>"])], editorDiff: ["config/settings_data.json"] });
+    assert.equal(q.full, true);
+    assert.match(q.why, /^config\/settings_data\.json differs from live.*any page/);
+  });
+  const base = mkdtempSync(join(tmpdir(), "scoped-editor-"));
+  try {
+    const put = (dir, f, t) => { mkdirSync(dirname(join(base, dir, f)), { recursive: true }); writeFileSync(join(base, dir, f), t); };
+    put("live", "config/settings_data.json", '{"colors":"red"}'); put("repo", "config/settings_data.json", '{"colors":"red"}'); put("preview", "config/settings_data.json", '{"colors":"blue"}');
+    put("live", "templates/product.json", "{}"); put("repo", "templates/product.json", "{}"); put("preview", "templates/product.json", "{}");
+    put("repo", "templates/page.new.json", "{}");
+    const files = ["config/settings_data.json", "templates/product.json", "templates/page.new.json"];
+    assert.deepEqual(editorDiffers(join(base, "live"), [join(base, "repo"), join(base, "preview")], files), ["config/settings_data.json"], "the preview's copy counts too; a file live lacks is a new file, not a difference");
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+test("speed runs for CSS inside a changed section, journeys for CSS on a shopping page", () => {
+  const inline = plan([edit("sections/rich-text.liquid", [".rt{gap:2rem}"])], { "sections/rich-text.liquid": "<div class=\"rt\"></div>{% stylesheet %}.rt{gap:1rem}{% endstylesheet %}" });
+  assert.equal(inline.walks.speed, true);
+  const atc = plan([edit("assets/specs.css", [".btn-atc{display:none}"])]);
+  assert.equal(atc.walks.journeys, true);
+  assert.equal(atc.walks.speed, true);
+  const aboutCss = plan([edit("assets/about.css", [".a{color:red}"])], { "assets/about.css": ".a{}", "sections/rich-text.liquid": "{{ 'about.css' | asset_url | stylesheet_tag }}" });
+  assert.deepEqual(aboutCss.walks, { journeys: false, forms: false, speed: true });
+});
+
+test("metaobject templates are part of the map", () => {
+  const extra = { "templates/metaobject/book.json": '{"sections":{"b":{"type":"book-hero"}},"order":["b"]}', "sections/book-hero.liquid": "<div></div>" };
+  const unnamed = plan([edit("sections/book-hero.liquid", ["x"])], extra);
+  assert.equal(unnamed.full, true);
+  assert.match(unnamed.why, /templates\/metaobject\/book.*template-pages\.json/);
+  const named = plan([edit("sections/book-hero.liquid", ["x"])], { ...extra, "design/template-pages.json": JSON.stringify({ "page.about": "/pages/about", "metaobject/book": "/pages/books/dune" }) });
+  assert.equal(named.full, false, named.why);
+  assert.deepEqual(named.pages.all, ["/pages/books/dune"]);
+});
+
+test("the output says forms reads every sitemap page, and data nothing names was not walked", () => {
+  const form = plan([edit("sections/main-product.liquid", ["{% form 'product', product %}"])]);
+  assert.ok(scopedNotes(form).some((n) => /forms reads the homepage and every page in the live sitemap/.test(n)));
+  const data = plan([edit("assets/postcodes-2.json", ["x"])]);
+  assert.ok(scopedNotes(data).some((n) => /^data only, check the data: assets\/postcodes-2\.json \(no theme file names it, so no page walk opened it\)/.test(n)));
+  assert.ok(scopedNotRun(data).some((l) => /no theme file names it/.test(l)), "and the QA pass says so");
 });
 
 test("an asset JSON data file needs no page walks: data only, check the data", () => {
@@ -206,7 +301,7 @@ test("journeys, forms and speed run only when the change can affect them", () =>
   assert.equal(cart.walks.journeys, true, "cart");
   assert.deepEqual(cart.pages.all, ["/cart"]);
   const image = plan([edit("sections/specs.liquid", ["{{ product.featured_image | image_url: width: 600 | image_tag }}"])]);
-  assert.deepEqual(image.walks, { journeys: false, forms: false, speed: true });
+  assert.deepEqual(image.walks, { journeys: true, forms: false, speed: true });
   const css = plan([edit("assets/specs.css", [".specs{gap:1rem}"])]);
   assert.equal(css.full, false, css.why);
   assert.deepEqual(css.templates, ["product"]);
@@ -242,7 +337,7 @@ test("the QA pass lists every walk and page the scoped lane left out", () => {
   assert.ok(left.some((l) => /^accessibility, visual and live comparison on every page except \/, \/products\/tee, \/products\/sold-out-tee$/.test(l)), left.join(" | "));
   assert.ok(left.some((l) => /^widths and Safari, Firefox and phones on every page except \/, \/products\/tee$/.test(l)));
   assert.ok(left.some((l) => /^SEO on every page except \/, \/products\/tee$/.test(l)));
-  assert.ok(left.some((l) => /^journeys \(/.test(l)));
+  assert.ok(!left.some((l) => /^journeys/.test(l)), "badge is on the product page, so journeys ran");
   assert.ok(left.some((l) => /^forms \(/.test(l)));
   assert.ok(left.some((l) => /^speed \(/.test(l)));
   assert.ok(left.some((l) => /state-pages\.json/.test(l)));
@@ -269,9 +364,9 @@ test("pages are matched to the template that renders them", () => {
   for (const [path, t] of Object.entries(cases)) assert.equal(templateOfPath(path), t, path);
 });
 
-test("--scoped with --small, --skip-walks or --pull stops before anything runs", () => {
+test("--scoped with --small, --skip-walks, --pull or --with-json stops before anything runs", () => {
   const deploy = (...a) => spawnSync(process.execPath, [join(KIT, "scripts", "deploy.mjs"), "--store", "acme.myshopify.com", "--theme", "2", "--scoped", ...a], { encoding: "utf8" });
-  for (const f of ["--small", "--skip-walks", "--pull"]) {
+  for (const f of ["--small", "--skip-walks", "--pull", "--with-json"]) {
     const r = deploy(f);
     assert.equal(r.status, 1, f);
     assert.match(r.stdout, /--scoped cannot go with/, f);

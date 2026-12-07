@@ -48,7 +48,7 @@ import { servesShopify, unlock as unlockStorefront, walkTarget } from "./qa/prev
 import { codeHash, reviewStatus } from "./review-stamp.mjs";
 import { CODE_GLOBS, classify, codeFilesIn, hashFile } from "./theme-sync.mjs";
 import { lineChanges, smallNotRun, smallVerdict } from "./small-change.mjs";
-import { dataErrors, scopeChange, scopedNotRun, scopedWalks } from "./scoped-change.mjs";
+import { dataErrors, editorDiffers, scopeChange, scopedNotes, scopedNotRun, scopedWalks } from "./scoped-change.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const arg = (name) => flag(name);
@@ -72,7 +72,7 @@ const SKIP_WALKS = process.argv.includes("--skip-walks");
 const FIRST_SYNC = process.argv.includes("--first-sync");
 const SMALL = process.argv.includes("--small");
 const SCOPED = process.argv.includes("--scoped");
-if (SCOPED && (SMALL || SKIP_WALKS || PULL_ONLY)) { console.log("--scoped cannot go with --small, --skip-walks or --pull: it picks its own pages, and it is a real check. Stopping."); process.exit(1); }
+if (SCOPED && (SMALL || SKIP_WALKS || PULL_ONLY || WITH_JSON)) { console.log("--scoped cannot go with --small, --skip-walks, --pull or --with-json: it picks its own pages, template and settings JSON can change any page, and it is a real check. Stopping."); process.exit(1); }
 const PAGES = pathList(arg("--page"), "--page").map((p) => (p.startsWith("/") ? p : `/${p}`));
 if (SMALL) {
   if (WITH_JSON || SKIP_WALKS || PULL_ONLY) { console.log("--small cannot go with --with-json, --skip-walks or --pull: template JSON never takes the fast lane, and the fast lane is a real check. Stopping."); process.exit(1); }
@@ -272,10 +272,10 @@ function changesAgainstLive(lane) {
   ));
   for (const f of list(ROOT).filter((f) => f.startsWith("locales/") && (!existsSync(join(liveDir, f)) || hash(join(liveDir, f)) !== hash(join(ROOT, f))))) changes.push({ path: f });
   for (const f of list(ROOT).filter((f) => !f.startsWith("locales/") && !existsSync(join(liveDir, f)))) changes.push({ path: f, isNew: true });
-  return changes;
+  return { changes, liveDir };
 }
 if (SMALL) {
-  const changes = changesAgainstLive("small");
+  const { changes } = changesAgainstLive("small");
   const small = smallVerdict(changes);
   if (!small.ok) { console.log(`Not a small change: ${small.why}. Run a full npm run deploy.`); process.exit(1); }
   console.log(`Fast lane: ${changes.map((c) => c.path).join(", ")}. Only ${PAGES.join(", ")} will be checked.`);
@@ -284,16 +284,19 @@ if (SMALL) {
 // can affect. Anything shared, or a file no page can be found for, takes the full run and says why.
 let SCOPE = null;
 if (SCOPED) {
-  const changes = changesAgainstLive("scoped");
+  const { changes, liveDir } = changesAgainstLive("scoped");
   const bad = dataErrors(ROOT, changes);
   if (bad.length) { console.log(`Not deploying: these data files do not parse, and the script that fetches them would fail:\n  ${bad.join("\n  ")}`); process.exit(1); }
-  const plan = scopeChange({ root: ROOT, changes });
+  // Template, settings and section group JSON live already has, in the repo or on the preview: the
+  // editor's work, which can change any page, so it never rides along on a few pages' walks.
+  const editorFiles = [...list(ROOT), ...remoteFiles].filter((f) => !f.startsWith("locales/"));
+  const plan = scopeChange({ root: ROOT, changes, editorDiff: editorDiffers(liveDir, [ROOT, remote], editorFiles) });
   if (plan.full) console.log(`Scoped lane: full run instead, because ${plan.why}.`);
   else {
     SCOPE = plan;
     console.log(`Scoped lane: ${changes.map((c) => c.path).join(", ")}.`);
     if (plan.templates.length) console.log(`Templates: ${plan.templates.join(", ")}. Pages: ${plan.pages.all.join(", ")}.`);
-    if (plan.dataOnly.length) console.log(`Data only, check the data: ${plan.dataOnly.join(", ")}.`);
+    for (const n of scopedNotes(plan)) console.log(`${n[0].toUpperCase()}${n.slice(1)}.`);
   }
 }
 const LANE_PAGES = SMALL || SCOPE;
@@ -458,7 +461,7 @@ if (process.env.SKIP_QA === "1") {
 }
 let commit = null;
 try { commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch {}
-const lane = SMALL ? { lane: "small", pages: PAGES } : SCOPE ? { lane: "scoped", pages: SCOPE.pages.all, templates: SCOPE.templates, dataOnly: SCOPE.dataOnly } : {};
+const lane = SMALL ? { lane: "small", pages: PAGES } : SCOPE ? { lane: "scoped", pages: SCOPE.pages.all, templates: SCOPE.templates, dataOnly: SCOPE.dataOnly, notes: scopedNotes(SCOPE) } : {};
 writeQaPass({ codeHash: PUSHED_HASH, store: STORE, theme: THEME, commit, visualPending: readVisualPending(), notRun, ...lane });
 if (SMALL) {
   console.log(`\nPushed to the ${TARGET_IS_LIVE ? "development store's live theme" : "preview"} by the fast lane. QA, code review, security review, and visual and accessibility on ${PAGES.join(", ")} passed.`);
@@ -470,6 +473,7 @@ if (SCOPE) {
   const walked = SCOPE.pages.all.length ? ` ${scopedWalks(SCOPE, { previewUrl: PREVIEW_URL, liveUrl: target.liveUrl, prelaunch: PRELAUNCH }).map(([l]) => l).join(", ")} on ${SCOPE.pages.all.join(", ")}` : " no page walks (data only)";
   console.log(`\nPushed to the ${TARGET_IS_LIVE ? "development store's live theme" : "preview"} by the scoped lane. QA, code review, security review, and${walked} passed.`);
   console.log(`NOT CHECKED: ${notRun.join("; ")}. Say so in the handover.`);
+  for (const n of scopedNotes(SCOPE).filter((n) => !n.startsWith("data only"))) console.log(`${n[0].toUpperCase()}${n.slice(1)}.`);
   if (visualToLook) console.log(`${visualToLook} picture(s) changed or are new (parity/visual/pending.json). The person approving looks at each one.`);
   process.exit(0);
 }

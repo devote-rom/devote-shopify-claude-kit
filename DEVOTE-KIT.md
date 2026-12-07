@@ -130,25 +130,39 @@ mostly measures live code that already passed, and often ends in Shopify's 429.
 out the pages itself (`scripts/scoped-change.mjs`):
 
 1. **Which templates.** Each changed section, snippet, block, template or asset is followed up to the
-   templates that render it: `render`, `include`, `section`, `content_for 'block'`, the section and
-   block types in template JSON, and an asset's name in the files that load it.
-2. **Which pages.** One page per template from `design/seo-pages.json` and `design/state-pages.json`,
-   with the state pages of the same kind (sold out, on sale) for the walks that open them in a full
-   run. An alternate template takes its page from `design/template-pages.json`
-   (`{ "page.explore": "/pages/explore" }`); one not listed there is opened as `?view=<name>` on a
-   page of its kind.
+   templates that render it: `render`, `include`, `section`, `content_for 'block'` (its `type:`
+   wherever it sits in the tag), the section and block types in template JSON (`templates/`,
+   `templates/customers/` and `templates/metaobject/`), and an asset's file name in the files that
+   load it.
+2. **Which pages.** A page must be one that really uses the template. A template with no alternates
+   takes its pages from `design/seo-pages.json` and `design/state-pages.json`, with the state pages of
+   the same kind (sold out, on sale) for the walks that open them in a full run. A default template
+   whose kind also has alternates (`page.json` beside `page.about.json`) is walked only on a page
+   named for it in `design/template-pages.json` (`{ "page": "/pages/contact" }`), because a page in
+   the lists may be assigned one of the alternates. An alternate template takes its page from the
+   same file (`{ "page.explore": "/pages/explore" }`); one not listed there is opened as
+   `?view=<name>` on a page of its kind, which Shopify always draws with that template.
 3. **Which walks.** Accessibility, visual and live comparison on those pages, widths and the
-   browsers on one page per template, and SEO on those that are in `design/seo-pages.json`. Journeys
-   only when the change touches a product form, variant, cart, search or menu; forms only when a
-   form changed (the forms walk still reads every page); speed only when an image, video, stylesheet
-   or script changed. Never carry-over: it is for rebuilds.
+   browsers on one page per template, and SEO on those that are in `design/seo-pages.json`.
+   Journeys whenever a page is a product, collection, cart or search page, or the change touches a
+   product form, variant, cart, search or menu. Forms when a form changed: the forms walk then reads
+   the homepage and every page in the live sitemap, not only the scoped pages, and deploy says so.
+   Speed for any changed asset, any changed section or snippet with its own CSS or JS, or a changed
+   line with an image, video, stylesheet or script. Never carry-over: it is for rebuilds.
 
 It takes the full run instead, and says why in one line, when anything shared changed: `layout/`,
 theme settings, locales, a section group, the header, footer, cart drawer, product card or price, an
-asset the layout loads, a change that reaches more than four kinds of template (product, collection,
-page and so on), or a file it cannot find a page for. An asset data file (JSON and the like, fetched
-by a script, never drawn) needs no page walks: deploy stops if it does not parse, and the QA pass
-lists it as "data only, check the data", so the person approving checks what the script does with it.
+asset the layout loads, any template or settings JSON that differs from live in the repo or on the
+preview (the editor's colours, fonts and sections can change any page), a change that reaches more
+than four kinds of template (product, collection, page and so on), or a file it cannot find a page
+for. That includes an asset only named by a built-up name (`'icon-' | append: name`): nothing says
+where it shows. `--scoped` refuses `--with-json`, as the fast lane does.
+
+An asset data file (`.json`, `.csv`, `.txt` and the like; a `.json.liquid` is code) is followed like
+any other asset: named in the layout or a shared piece, it takes the full run; named in a section on
+one template, that template's pages are walked. When no theme file names it (a script builds its URL),
+no page walk opens it: deploy stops if a JSON one does not parse, and the output and the QA pass say
+"data only, check the data", so the person approving checks what the script does with it.
 
 The QA pass lists every walk and page left out, approve prints that list, and approve and release
 refuse anything without a pass for this exact code, as with the fast lane. The handover says what was
