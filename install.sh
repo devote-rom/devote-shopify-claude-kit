@@ -110,8 +110,8 @@ say "   DEVOTE-KIT.md, every script in scripts/ and scripts/qa/, the tests, desi
 # --------------------------------------------------------------- .shopifyignore
 say "2. Protecting the merchant's theme editor settings"
 touch .shopifyignore
-ensure_lines .shopifyignore "config/settings_data.json" "templates/*.json" "sections/*.json" "locales/*.json"
-say "   .shopifyignore now covers config/settings_data.json, templates/*.json and sections/*.json (deploy with npm run deploy)"
+ensure_lines .shopifyignore "config/settings_data.json" "templates/*.json" "templates/customers/*.json" "templates/metaobject/*.json" "sections/*.json" "locales/*.json"
+say "   .shopifyignore now covers config/settings_data.json, templates/*.json (with customers/ and metaobject/), sections/*.json and locales/*.json (deploy with npm run deploy)"
 
 # ------------------------------------------------------------ .claude/settings
 say "3. Turning on the safety gate"

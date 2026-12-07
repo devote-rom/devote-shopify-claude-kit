@@ -45,7 +45,7 @@ test("ignore lines are added one by one, never skipped because one of them is al
     for (const l of ["node_modules/", "/parity/", ".deploy.lock/", "/design/visual-baseline/", ".theme-incoming/", ".release-approval.json", ".qa-pass.json", ".storefront-password"]) {
       assert.equal(git.filter((x) => x === l).length, 1, `.gitignore should list ${l} once:\n${git.join("\n")}`);
     }
-    for (const l of ["config/settings_data.json", "templates/*.json", "sections/*.json", "locales/*.json", ".theme-incoming/", "node_modules/", "parity/", "design/", "scripts/"]) {
+    for (const l of ["config/settings_data.json", "templates/*.json", "templates/customers/*.json", "templates/metaobject/*.json", "sections/*.json", "locales/*.json", ".theme-incoming/", "node_modules/", "parity/", "design/", "scripts/"]) {
       assert.equal(shop.filter((x) => x === l).length, 1, `.shopifyignore should list ${l} once:\n${shop.join("\n")}`);
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
