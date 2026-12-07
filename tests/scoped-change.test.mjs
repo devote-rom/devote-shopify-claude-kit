@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { MAX_TEMPLATE_KINDS, dataErrors, editorDiffers, scopeChange, scopedNotes, scopedNotRun, scopedWalks, templateOfPath } from "../scripts/scoped-change.mjs";
+import { MAX_TEMPLATE_KINDS, dataErrors, editorDiffers, mappingProof, metaobjectTemplatesIn, scopeChange, scopedNotes, scopedNotRun, scopedWalks, templateOfPath } from "../scripts/scoped-change.mjs";
 import { qaPassVerdict } from "../scripts/qa-pass.mjs";
 
 const KIT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -180,6 +180,7 @@ test("a default template whose kind has alternates is walked only on a page name
   const unproven = plan([edit("sections/main-page.liquid", ["<p></p>"])], extra);
   assert.equal(unproven.full, true, "/pages/contact may use page.about or page.unvisited");
   assert.match(unproven.why, /^sections\/main-page\.liquid is on templates\/page, which has alternate templates \(page\.about, page\.unvisited\).*design\/template-pages\.json/);
+  assert.doesNotMatch(unproven.why, /page page/);
   const named = plan([edit("sections/main-page.liquid", ["<p></p>"])], { ...extra, "design/template-pages.json": JSON.stringify({ "page.about": "/pages/about", page: "/pages/contact" }) });
   assert.equal(named.full, false, named.why);
   assert.deepEqual(named.pages.all, ["/pages/contact"]);
@@ -217,6 +218,45 @@ test("a data file is followed like any asset: shared, on one template, or named 
   const liquidData = plan([edit("assets/rates.json.liquid", ["x"])], { "assets/rates.json.liquid": "{{ shop.name | json }}" });
   assert.equal(liquidData.full, true, "a .json.liquid asset is code, and nothing names it");
   assert.match(liquidData.why, /^assets\/rates\.json\.liquid is not loaded by name/);
+});
+
+test("a page named in design/template-pages.json is walked only once the catalogue proves it uses that template", () => {
+  const cat = (page, extra = {}) => ({ ok: true, from: "admin", templates: { product: { tee: "", quick: "quick" }, collection: { all: "" }, page }, ...extra });
+  const extra = { "templates/page.json": '{"sections":{"m":{"type":"main-page"}},"order":["m"]}', "sections/main-page.liquid": "<div></div>" };
+  const wrongMap = plan([edit("sections/main-page.liquid", ["<p></p>"])], { ...extra, "design/template-pages.json": JSON.stringify({ "page.about": "/pages/about", page: "/pages/about" }) });
+  assert.equal(wrongMap.full, false, wrongMap.why);
+  assert.deepEqual(wrongMap.mapped, [{ template: "page", path: "/pages/about" }]);
+  assert.match(mappingProof(wrongMap.mapped, cat({ about: "about", contact: "" })), /^\/pages\/about uses templates\/page\.about, not templates\/page \(design\/template-pages\.json\)/);
+  const right = plan([edit("sections/main-page.liquid", ["<p></p>"])], { ...extra, "design/template-pages.json": JSON.stringify({ "page.about": "/pages/about", page: "/pages/contact" }) });
+  assert.equal(mappingProof(right.mapped, cat({ about: "about", contact: "" })), null);
+  assert.match(mappingProof(right.mapped, cat({ about: "about", contact: "summer" })), /^\/pages\/contact uses templates\/page\.summer/, "stale: reassigned in the admin");
+  const about = plan([edit("sections/rich-text.liquid", ["<p></p>"])]);
+  assert.deepEqual(about.mapped, [{ template: "page.about", path: "/pages/about" }]);
+  assert.equal(mappingProof(about.mapped, cat({ about: "about" })), null);
+  assert.match(mappingProof(about.mapped, cat({ about: "" })), /uses templates\/page, not templates\/page\.about/);
+  assert.match(mappingProof(about.mapped, cat({ contact: "" })), /^\/pages\/about is not in the catalogue/);
+  assert.match(mappingProof(about.mapped, cat(null)), /could not read which template pages use.*read_content/);
+  assert.match(mappingProof(about.mapped, { ok: false, miss: "no store auth" }), /^design\/template-pages\.json cannot be checked.*no store auth.*shopify store auth/);
+  assert.match(mappingProof(about.mapped, { ok: true, from: "storefront", products: [] }), /cannot be checked.*not from the Admin API/);
+  assert.match(mappingProof(about.mapped, { ok: true, from: "admin", products: [] }), /cannot be checked.*before it read templates/, "a catalogue kept from an older kit has no templates");
+  assert.equal(mappingProof([{ template: "product.quick", path: "/products/quick" }], cat({})), null);
+  assert.equal(mappingProof([{ template: "product", path: "/products/tee" }], cat({})), null);
+  assert.equal(mappingProof([{ template: "product.quick", path: "/products/tee?view=quick" }], { ok: false, miss: "x" }), null, "?view= proves itself");
+  assert.equal(mappingProof([{ template: "cart", path: "/cart" }], { ok: false, miss: "x" }), null, "nothing can be assigned another cart template");
+  assert.match(mappingProof([{ template: "page", path: "/products/tee" }], cat({})), /^\/products\/tee is a product page, so templates\/page never draws it/);
+  assert.match(mappingProof([{ template: "article.long", path: "/blogs/news/first" }], cat({})), /catalogue does not know which template articles use/);
+  assert.match(mappingProof([{ template: "metaobject/book", path: "/pages/books/dune" }], cat({})), /catalogue does not know which template metaobject\/book/);
+  assert.equal(mappingProof([], { ok: false }), null, "nothing mapped, nothing to check");
+});
+
+test("metaobject templates are read for the editor-file comparison", () => {
+  withTheme((root) => {
+    assert.deepEqual(metaobjectTemplatesIn(root), []);
+    mkdirSync(join(root, "templates", "metaobject"), { recursive: true });
+    writeFileSync(join(root, "templates", "metaobject", "book.json"), "{}");
+    writeFileSync(join(root, "templates", "metaobject", "notes.txt"), "");
+    assert.deepEqual(metaobjectTemplatesIn(root), ["templates/metaobject/book.json"]);
+  });
 });
 
 test("any editor-owned file that differs from live takes the full run", () => {

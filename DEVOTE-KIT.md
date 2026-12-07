@@ -141,7 +141,12 @@ out the pages itself (`scripts/scoped-change.mjs`):
    named for it in `design/template-pages.json` (`{ "page": "/pages/contact" }`), because a page in
    the lists may be assigned one of the alternates. An alternate template takes its page from the
    same file (`{ "page.explore": "/pages/explore" }`); one not listed there is opened as
-   `?view=<name>` on a page of its kind, which Shopify always draws with that template.
+   `?view=<name>` on a page of its kind, which Shopify always draws with that template. A page named
+   in that file is never taken on trust: deploy checks it against the Admin API catalogue
+   (`scripts/qa/catalogue.mjs`, which reads each product, collection and page's assigned template),
+   so a wrong entry, or one left stale after the page was reassigned in the admin, takes the full
+   run. So does a catalogue that cannot say: no `shopify store auth` (pages need `read_content`), a
+   handle it does not have, or a blog, article or metaobject page, whose templates it does not read.
 3. **Which walks.** Accessibility, visual and live comparison on those pages, widths and the
    browsers on one page per template, and SEO on those that are in `design/seo-pages.json`.
    Journeys whenever a page is a product, collection, cart or search page, or the change touches a
@@ -152,8 +157,9 @@ out the pages itself (`scripts/scoped-change.mjs`):
 
 It takes the full run instead, and says why in one line, when anything shared changed: `layout/`,
 theme settings, locales, a section group, the header, footer, cart drawer, product card or price, an
-asset the layout loads, any template or settings JSON that differs from live in the repo or on the
-preview (the editor's colours, fonts and sections can change any page), a change that reaches more
+asset the layout loads, any template (metaobject templates included) or settings JSON that differs
+from live in the repo or on the preview (the editor's colours, fonts and sections can change any
+page), a change that reaches more
 than four kinds of template (product, collection, page and so on), or a file it cannot find a page
 for. That includes an asset only named by a built-up name (`'icon-' | append: name`): nothing says
 where it shows. `--scoped` refuses `--with-json`, as the fast lane does.

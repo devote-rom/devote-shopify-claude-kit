@@ -62,12 +62,18 @@ export function adminProduct(n) {
 
 /**
  * Every active product on the online store, and every published collection, from the Admin API.
- * run(query) returns the query's data or throws. { ok, from, products, collections, capped, miss }
+ * run(query) returns the query's data or throws. { ok, from, products, collections, capped, miss, templates }
+ * templates: { product: { handle: suffix }, collection: {...}, page: {...} or null }, the alternate
+ * template each one is assigned ("" for the default), so deploy --scoped can prove a page in
+ * design/template-pages.json uses the template it is named for. Pages need read_content; without it
+ * page is null (unknown), and products and collections still read.
  */
 export function adminCatalogue(run) {
   const products = [], collections = [];
+  const templates = { product: {}, collection: {}, page: null };
   let capped = true;
-  const page = (field, nodes, after) => `{ ${field}(first: ${PER_PAGE}, query: "${field === "products" ? "status:active AND " : ""}published_status:published"${after ? `, after: ${JSON.stringify(after)}` : ""}) { pageInfo { hasNextPage endCursor } nodes { ${nodes} } } }`;
+  const filter = { products: `, query: "status:active AND published_status:published"`, collections: `, query: "published_status:published"`, pages: "" };
+  const page = (field, nodes, after) => `{ ${field}(first: ${PER_PAGE}${filter[field]}${after ? `, after: ${JSON.stringify(after)}` : ""}) { pageInfo { hasNextPage endCursor } nodes { ${nodes} } } }`;
   const read = (field, nodes, into, map) => {
     let after = null;
     for (let i = 0; i < PAGES; i++) {
@@ -80,12 +86,16 @@ export function adminCatalogue(run) {
     return true;
   };
   try {
-    capped = read("products", `handle title vendor productType tags options { name values } variants(first: ${VARIANTS}) { nodes { legacyResourceId title price compareAtPrice availableForSale selectedOptions { value } } }`, products, adminProduct);
-    read("collections", "handle productsCount { count }", collections, (c) => ({ handle: c.handle, products_count: c.productsCount?.count ?? null }));
+    capped = read("products", `handle templateSuffix title vendor productType tags options { name values } variants(first: ${VARIANTS}) { nodes { legacyResourceId title price compareAtPrice availableForSale selectedOptions { value } } }`, products, (n) => { templates.product[n.handle] = n.templateSuffix || ""; return adminProduct(n); });
+    read("collections", "handle templateSuffix productsCount { count }", collections, (c) => { templates.collection[c.handle] = c.templateSuffix || ""; return { handle: c.handle, products_count: c.productsCount?.count ?? null }; });
   } catch (e) {
     return { ok: false, miss: String(e.message || e).split("\n")[0] };
   }
-  return { ok: true, from: "admin", products, collections, capped };
+  try {
+    const pages = {};
+    if (!read("pages", "handle templateSuffix", [], (n) => { pages[n.handle] = n.templateSuffix || ""; })) templates.page = pages;
+  } catch {}
+  return { ok: true, from: "admin", products, collections, capped, templates };
 }
 
 /**

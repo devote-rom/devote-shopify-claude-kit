@@ -17,7 +17,9 @@
 // file no page can be found for.
 // A walked page must be proven to render its template: a default template whose kind also has
 // alternates (page.json beside page.about.json) needs its page named in design/template-pages.json,
-// because /pages/x in the lists may use page.about. Any template or settings JSON that differs from
+// because /pages/x in the lists may use page.about. A named page is trusted only once the Admin API
+// catalogue (scripts/qa/catalogue.mjs) shows that page is assigned that template (mappingProof): a
+// wrong entry, or one gone stale when the merchant reassigned the page, takes the full run. Any template or settings JSON that differs from
 // live (the theme editor's work: colours, fonts, sections) takes the full run too.
 // Asset data files (JSON and the like) are followed like any asset. One no theme file names (its URL is
 // built by a script) needs no page walks: it must parse, and the QA pass lists it as "data only, check
@@ -28,6 +30,7 @@ import { join } from "node:path";
 import { FIXED_STATE_PAGES, MISSING_PATH } from "./qa/page-list.mjs";
 import { FORM_APP_SCRIPTS, FORM_HOSTS } from "./qa/forms-walk.mjs";
 import { MONEY } from "./small-change.mjs";
+import { AUTH_COMMAND } from "./qa/catalogue.mjs";
 
 export const MAX_TEMPLATE_KINDS = 4;
 const DIRS = ["layout", "sections", "snippets", "blocks", "templates", "templates/customers", "templates/metaobject", "assets"];
@@ -161,7 +164,7 @@ export function readPageLists(root) {
  */
 export function templatePages(template, { seo = [], states = [], map = {}, alternates = [] } = {}) {
   const listed = [].concat(map[template] || []).filter(real);
-  if (listed.length) return { all: listed, seo: listed, one: listed[0] };
+  if (listed.length) return { all: listed, seo: listed, one: listed[0], listed: true };
   const dot = template.indexOf(".");
   if (dot > 0) {
     // ?view= draws the template whatever the resource is assigned, so any page of the kind will do
@@ -199,6 +202,51 @@ export function dataErrors(root, changes) {
   });
 }
 
+/** templates/metaobject/*.json under dir: editor-owned, and outside deploy's own editor-file list. */
+export function metaobjectTemplatesIn(dir) {
+  const d = join(dir, "templates", "metaobject");
+  return existsSync(d) ? readdirSync(d).filter((f) => f.endsWith(".json")).sort().map((f) => `templates/metaobject/${f}`) : [];
+}
+
+// Kinds the catalogue reads templates for, the handle in their path, and kinds nothing can be assigned
+// another template for (only ?view= draws their alternates).
+const CATALOGUED = { product: /\/products\/([^/?#]+)/, collection: /^\/collections\/([^/?#]+)/, page: /^\/pages\/([^/?#]+)/ };
+const UNASSIGNED = /^(index|cart|search|404|list-collections|password|customers\/.+)$/;
+const plural = { article: "articles", blog: "blogs" };
+
+/**
+ * Why a page named in design/template-pages.json cannot be trusted to use its template, or null when
+ * every one is proven: by ?view=, by a kind nothing can be reassigned, or by the Admin API catalogue's
+ * templateSuffix for that handle. Could not check is never a pass.
+ */
+export function mappingProof(mapped, cat, store = "<store>.myshopify.com") {
+  const unread = !cat?.ok ? `the catalogue could not be read (${cat?.miss || "no catalogue"})`
+    : cat.from !== "admin" ? "the catalogue is not from the Admin API"
+    : !cat.templates ? "the catalogue was kept from before it read templates" : null;
+  for (const { template, path } of mapped) {
+    const kind = template.split(".")[0], suffix = template.slice(kind.length + 1);
+    const drawn = templateOfPath(path);
+    if (/[?&]view=/.test(path)) {
+      if (drawn !== template) return `${path} opens templates/${drawn}, not templates/${template} (design/template-pages.json)`;
+      continue;
+    }
+    if (UNASSIGNED.test(kind)) {
+      if (drawn === template) continue;
+      return `${path} is drawn with templates/${drawn || "an unknown template"}, not templates/${template}: name ${path.split("?")[0]}?view=${suffix || kind} instead (design/template-pages.json)`;
+    }
+    if (!CATALOGUED[kind]) return `the catalogue does not know which template ${plural[kind] || `${kind} entries`} use, so ${path} cannot be proven to use templates/${template} (design/template-pages.json)`;
+    const pathKind = drawn ? drawn.split(".")[0] : null;
+    if (pathKind !== kind) return `${path} is ${pathKind ? `a ${pathKind}` : "not a known kind of"} page, so templates/${template} never draws it (design/template-pages.json)`;
+    if (unread) return `design/template-pages.json cannot be checked: ${unread}, so it is not known that ${path} uses templates/${template}. Run: ${AUTH_COMMAND(store)}`;
+    const table = cat.templates[kind];
+    if (!table) return `the catalogue could not read which template ${kind}s use (the store auth needs read_content: ${AUTH_COMMAND(store)}), so ${path} cannot be proven to use templates/${template}`;
+    const handle = decodeURIComponent(path.match(CATALOGUED[kind])[1]);
+    if (!(handle in table)) return `${path} is not in the catalogue (unpublished, renamed or past its cap), so it cannot be proven to use templates/${template}`;
+    if (table[handle] !== suffix) return `${path} uses templates/${table[handle] ? `${kind}.${table[handle]}` : kind}, not templates/${template} (design/template-pages.json)`;
+  }
+  return null;
+}
+
 /** Editor-owned files (template, settings, section group JSON) whose copy in any of dirs differs from live's. */
 export function editorDiffers(liveDir, dirs, files) {
   const same = (a, b) => readFileSync(a).equals(readFileSync(b));
@@ -234,18 +282,19 @@ export function scopeChange({ root, changes, editorDiff = [], graph = themeGraph
   }
   const kinds = [...new Set([...from.keys()].map((t) => t.split(".")[0]))].sort();
   if (kinds.length > MAX_TEMPLATE_KINDS) return full(`the change reaches ${kinds.length} kinds of template (${kinds.join(", ")}), more than ${MAX_TEMPLATE_KINDS}, so it is shared`);
-  const pages = { all: [], seo: [], one: [] };
+  const pages = { all: [], seo: [], one: [] }, mapped = [];
   for (const t of [...from.keys()].sort()) {
     if (DATA_VIEW.test(t)) return full(`${from.get(t)} is on templates/${t}, a view a script or app fetches, not a page the walks can open`);
     const tp = templatePages(t, { ...lists, alternates: alternatesOf(graph.templates, t) });
-    if (tp.alternates) return full(`${from.get(t)} is on templates/${t}, which has alternate templates (${tp.alternates.join(", ")}), so a ${t} page in the lists may use one of those: name a page that uses ${t} in design/template-pages.json`);
+    if (tp.alternates) return full(`${from.get(t)} is on templates/${t}, which has alternate templates (${tp.alternates.join(", ")}), so a page of that kind in the lists may use one of those: name a page that uses ${t} in design/template-pages.json`);
     if (!tp.all.length) return full(`${from.get(t)} is on templates/${t}, and no page in design/seo-pages.json or design/state-pages.json uses it: add one to design/template-pages.json`);
     pages.all.push(...tp.all); pages.seo.push(...tp.seo); pages.one.push(tp.one);
+    if (tp.listed) mapped.push(...tp.all.map((path) => ({ template: t, path })));
   }
   for (const k of Object.keys(pages)) pages[k] = [...new Set(pages[k])];
   const lines = text.join("\n");
   return {
-    full: false, templates: [...from.keys()].sort(), pages, dataOnly,
+    full: false, templates: [...from.keys()].sort(), pages, dataOnly, mapped,
     walks: {
       journeys: MONEY.test(lines) || JOURNEY.test(lines) || [...from.keys()].some((t) => SHOPPING.has(t.split(".")[0])),
       forms: FORM.test(lines),

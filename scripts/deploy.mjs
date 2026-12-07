@@ -48,7 +48,8 @@ import { servesShopify, unlock as unlockStorefront, walkTarget } from "./qa/prev
 import { codeHash, reviewStatus } from "./review-stamp.mjs";
 import { CODE_GLOBS, classify, codeFilesIn, hashFile } from "./theme-sync.mjs";
 import { lineChanges, smallNotRun, smallVerdict } from "./small-change.mjs";
-import { dataErrors, editorDiffers, scopeChange, scopedNotes, scopedNotRun, scopedWalks } from "./scoped-change.mjs";
+import { dataErrors, editorDiffers, mappingProof, metaobjectTemplatesIn, scopeChange, scopedNotes, scopedNotRun, scopedWalks } from "./scoped-change.mjs";
+import { readCatalogue } from "./qa/catalogue.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const arg = (name) => flag(name);
@@ -95,6 +96,7 @@ const unlock = () => { try { rmSync(LOCK, { recursive: true, force: true }); } c
 process.on("exit", unlock);
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => process.exit(130));
 // locales too: the theme editor's "Edit default theme content" writes locales/*.json
+const METAOBJECT_GLOB = "templates/metaobject/*.json";
 const EDITOR_GLOBS = ["templates/*.json", "templates/customers/*.json", "config/settings_data.json", "sections/*.json", "locales/*.json"];
 
 const run = (args, opts = {}) => execCli("shopify", args, { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", ...opts });
@@ -264,7 +266,7 @@ let PREVIOUS_PENDING = [];
 // live does not have yet. Read the same way by the fast lane and the scoped lane.
 function changesAgainstLive(lane) {
   const liveDir = mkdtempSync(join(tmpdir(), `${lane}-live-`));
-  run(["theme", "pull", "--store", STORE, "--theme", String(liveIds[0]), "--path", liveDir, ...[...CODE_GLOBS, ...EDITOR_GLOBS].flatMap((g) => ["--only", g])]);
+  run(["theme", "pull", "--store", STORE, "--theme", String(liveIds[0]), "--path", liveDir, ...[...CODE_GLOBS, ...EDITOR_GLOBS, ...(lane === "scoped" ? [METAOBJECT_GLOB] : [])].flatMap((g) => ["--only", g])]);
   const liveCode = Object.fromEntries(codeFilesIn(liveDir).map((f) => [f, hashFile(join(liveDir, f))]));
   if (!Object.keys(liveCode).length) { console.log("Pulled no code from the live theme, so it is not known what this change touches. Run a full npm run deploy."); process.exit(1); }
   const changes = Object.keys(localCode).filter((f) => liveCode[f] !== localCode[f]).map((f) => (
@@ -289,8 +291,22 @@ if (SCOPED) {
   if (bad.length) { console.log(`Not deploying: these data files do not parse, and the script that fetches them would fail:\n  ${bad.join("\n  ")}`); process.exit(1); }
   // Template, settings and section group JSON live already has, in the repo or on the preview: the
   // editor's work, which can change any page, so it never rides along on a few pages' walks.
-  const editorFiles = [...list(ROOT), ...remoteFiles].filter((f) => !f.startsWith("locales/"));
-  const plan = scopeChange({ root: ROOT, changes, editorDiff: editorDiffers(liveDir, [ROOT, remote], editorFiles) });
+  // Metaobject templates are editor-owned too, but outside list() (which also decides what --with-json
+  // pushes), so the scoped lane pulls the preview's copies itself.
+  const previewMeta = mkdtempSync(join(tmpdir(), "scoped-meta-"));
+  let metaMiss = null;
+  try { run(["theme", "pull", "--store", STORE, "--theme", THEME, "--path", previewMeta, "--only", METAOBJECT_GLOB]); }
+  catch (e) { metaMiss = String(e.message).split("\n")[0]; }
+  const editorFiles = [...list(ROOT), ...remoteFiles, ...[ROOT, previewMeta, liveDir].flatMap(metaobjectTemplatesIn)].filter((f) => !f.startsWith("locales/"));
+  let plan = scopeChange({ root: ROOT, changes, editorDiff: editorDiffers(liveDir, [ROOT, remote, previewMeta], editorFiles) });
+  if (!plan.full && metaMiss) plan = { full: true, why: `the preview's metaobject templates could not be pulled to compare with live (${metaMiss})` };
+  // A page named in design/template-pages.json counts only once the Admin API says it uses that template.
+  if (!plan.full && plan.mapped.length) {
+    let cat = await readCatalogue({ store: STORE });
+    if (cat.ok && cat.from === "admin" && !cat.templates) cat = await readCatalogue({ store: STORE, fresh: true });
+    const unproven = mappingProof(plan.mapped, cat, STORE);
+    if (unproven) plan = { full: true, why: unproven };
+  }
   if (plan.full) console.log(`Scoped lane: full run instead, because ${plan.why}.`);
   else {
     SCOPE = plan;

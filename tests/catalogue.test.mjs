@@ -134,3 +134,17 @@ test("a copy from the storefront gives way to the Admin API once it answers; wit
   await readCatalogue({ store: undefined, file: noStore, bases: [{ base: "https://live.example" }], fetchJson });
   assert.equal(existsSync(noStore), false);
 });
+
+test("the Admin API catalogue knows which template each product, collection and page uses", () => {
+  const products = [[{ ...node("plain"), templateSuffix: null }, { ...node("quick"), templateSuffix: "quick" }]];
+  const pages = [{ handle: "about", templateSuffix: "about" }, { handle: "contact", templateSuffix: "" }];
+  const { run, calls } = fakeAdmin(products, [{ handle: "all", productsCount: { count: 3 }, templateSuffix: "wide" }]);
+  const withPages = (q) => (q.includes("pages(") ? { pages: { pageInfo: { hasNextPage: false }, nodes: pages } } : run(q));
+  const r = adminCatalogue(withPages);
+  assert.deepEqual(r.templates, { product: { plain: "", quick: "quick" }, collection: { all: "wide" }, page: { about: "about", contact: "" } });
+  assert.match(calls[0], /templateSuffix/);
+  assert.deepEqual(r.collections, [{ handle: "all", products_count: 3 }], "the collections the walks read keep their shape");
+  const noPages = adminCatalogue(fakeAdmin(products).run);
+  assert.equal(noPages.ok, true, "a store auth without read_content still reads products");
+  assert.equal(noPages.templates.page, null, "pages it could not read are unknown, never empty");
+});
