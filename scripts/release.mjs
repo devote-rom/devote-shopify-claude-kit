@@ -85,9 +85,9 @@ if (strangers.length) {
 }
 
 // 4. Editor files: only ones live does not have yet.
-const EDITOR_DIRS = ["templates", "templates/customers", "config", "sections", "locales"];
+const EDITOR_DIRS = ["templates", "templates/customers", "templates/metaobject", "config", "sections", "locales"];
 const liveEditor = mkdtempSync(join(tmpdir(), "release-editor-"));
-run(["theme", "pull", "--store", STORE, "--theme", LIVE, "--path", liveEditor, "--only", "templates/*.json", "--only", "templates/customers/*.json", "--only", "config/settings_data.json", "--only", "sections/*.json", "--only", "locales/*.json"]);
+run(["theme", "pull", "--store", STORE, "--theme", LIVE, "--path", liveEditor, "--only", "templates/*.json", "--only", "templates/customers/*.json", "--only", "templates/metaobject/*.json", "--only", "config/settings_data.json", "--only", "sections/*.json", "--only", "locales/*.json"]);
 const editorIn = (dir) => EDITOR_DIRS.flatMap((d) => {
   const full = join(dir, d);
   if (!existsSync(full)) return [];

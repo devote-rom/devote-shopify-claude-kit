@@ -306,7 +306,7 @@ npm run deploy -- --with-json   # also your template/settings changes, only if n
 npm run deploy -- --pull        # bring editor changes into the repo
 ```
 
-Editor-owned: `templates/*.json`, `config/settings_data.json`, `sections/*.json` and
+Editor-owned: `templates/*.json` (with `customers/` and `metaobject/`), `config/settings_data.json`, `sections/*.json` and
 `locales/*.json`. The deploy pulls them first and compares with `.editor-baseline.json`. If the
 theme changed, it copies their files into the repo and pushes nothing: review, commit, run again.
 Once that check passes, every deploy pushes your changed `locales/*.json` with the code, so a new

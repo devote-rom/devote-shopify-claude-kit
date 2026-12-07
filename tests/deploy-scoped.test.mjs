@@ -171,6 +171,22 @@ test("a scoped deploy takes the full run when live has a template the repo lacks
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("a scoped deploy takes the full run when the preview's metaobject template differs from live", () => {
+  const { dir, repo, theme, live, baseline, deploy, walked, pass } = setup();
+  try {
+    const book = "templates/metaobject/book.json", livesBook = '{"sections":{},"order":[]}', previews = '{"sections":{"s":{"type":"specs"}},"order":["s"]}';
+    put(live, { [book]: livesBook });
+    put(repo, { [book]: livesBook, "sections/specs.liquid": "<div>specs, now longer</div>" });
+    put(theme, { [book]: previews });
+    baseline({ [book]: previews });
+    const r = deploy();
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /full run instead, because templates\/metaobject\/book\.json differs from live/);
+    assert.ok(walked().some((w) => w.walk === "carryover-walk"), "the full run");
+    assert.equal(pass().lane, undefined);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("a page in design/template-pages.json is walked once the Admin API catalogue proves its template", () => {
   const { dir, repo, admin, deploy, walked, pass } = setup();
   try {

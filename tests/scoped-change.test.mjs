@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { MAX_TEMPLATE_KINDS, dataErrors, editorDiffers, mappingProof, metaobjectTemplatesIn, scopeChange, scopedNotes, scopedNotRun, scopedWalks, templateOfPath, templatesOnlyIn } from "../scripts/scoped-change.mjs";
+import { MAX_TEMPLATE_KINDS, dataErrors, editorDiffers, mappingProof, scopeChange, scopedNotes, scopedNotRun, scopedWalks, templateOfPath, templatesOnlyIn } from "../scripts/scoped-change.mjs";
 import { qaPassVerdict } from "../scripts/qa-pass.mjs";
 
 const KIT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -247,16 +247,6 @@ test("a page named in design/template-pages.json is walked only once the catalog
   assert.match(mappingProof([{ template: "article.long", path: "/blogs/news/first" }], cat({})), /catalogue does not know which template articles use/);
   assert.match(mappingProof([{ template: "metaobject/book", path: "/pages/books/dune" }], cat({})), /catalogue does not know which template metaobject\/book/);
   assert.equal(mappingProof([], { ok: false }), null, "nothing mapped, nothing to check");
-});
-
-test("metaobject templates are read for the editor-file comparison", () => {
-  withTheme((root) => {
-    assert.deepEqual(metaobjectTemplatesIn(root), []);
-    mkdirSync(join(root, "templates", "metaobject"), { recursive: true });
-    writeFileSync(join(root, "templates", "metaobject", "book.json"), "{}");
-    writeFileSync(join(root, "templates", "metaobject", "notes.txt"), "");
-    assert.deepEqual(metaobjectTemplatesIn(root), ["templates/metaobject/book.json"]);
-  });
 });
 
 test("a template on live or the preview that the repo lacks takes the full run", () => {

@@ -207,12 +207,6 @@ export function dataErrors(root, changes) {
   });
 }
 
-/** templates/metaobject/*.json under dir: editor-owned, and outside deploy's own editor-file list. */
-export function metaobjectTemplatesIn(dir) {
-  const d = join(dir, "templates", "metaobject");
-  return existsSync(d) ? readdirSync(d).filter((f) => f.endsWith(".json")).sort().map((f) => `templates/metaobject/${f}`) : [];
-}
-
 // Kinds the catalogue reads templates for, the handle in their path, and kinds nothing can be assigned
 // another template for (only ?view= draws their alternates).
 const CATALOGUED = { product: /\/products\/([^/?#]+)/, collection: /^\/collections\/([^/?#]+)/, page: /^\/pages\/([^/?#]+)/ };
