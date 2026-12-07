@@ -67,7 +67,7 @@ export async function unlock(origin, password) {
  * store is shut and the cookie is missing or stale. A walk must report that page as NOT CHECKED,
  * never measure it and pass.
  */
-const MARKET = String.raw`(\/[a-z]{2}(-[a-z]{2})?)?`;
+const MARKET = String.raw`(\/[a-z]{2,3}(-[a-z0-9]{1,8})*)?`;
 const PASSWORD_PATH = new RegExp(String.raw`^${MARKET}\/password\/?$`, "i");
 const LOGIN_PATH = new RegExp(String.raw`^${MARKET}\/(account\/login\/?$|customer_authentication\/)`, "i");
 
