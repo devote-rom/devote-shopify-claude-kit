@@ -87,6 +87,16 @@ test("a tag whose name is built in Liquid is a tag, and typed-in text inside it 
   ]);
 });
 
+// A "<" in prose before Liquid is not a tag. Its finding reads as it did before tags named in Liquid
+// were known, so a baseline key written then still matches, and nothing the guard puts in its place
+// shows in the text.
+test("a < in prose before Liquid reports the text as it always did", () => {
+  assert.deepEqual(texts("<p>Only <{{ n }} left, hurry up friend</p>"), ["Only < left, hurry up friend"]);
+  assert.deepEqual(texts("<p>Save <{{ n }}% today only</p>"), ["Save < % today only"]);
+  assert.deepEqual(texts("<p>I like <{% if a %} Free shipping{% endif %}</p>"), ["I like <", "Free shipping"]);
+  assert.deepEqual(texts("<span>Total <{% assign q = 1 %}Free delivery here</span>"), ["Total <", "Free delivery here"]);
+});
+
 test("an exception passes only with the marker and a reason", () => {
   assert.deepEqual(texts("{% # hard-coded-ok: brand name, never changes %}\n<span>Devote</span>"), []);
   assert.deepEqual(texts("<span>Devote</span>{% # hard-coded-ok: brand name %}"), []);

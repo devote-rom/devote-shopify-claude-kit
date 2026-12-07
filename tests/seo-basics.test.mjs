@@ -208,6 +208,62 @@ test("a theme with no title or canonical anywhere fails, head snippet or not", (
   assert.match(layoutOnly.out, /^  snippets\/meta-tags\.liquid: <link rel="canonical"> must render canonical_url$/m);
 });
 
+test("a title variable passes only when the title really prints page_title", () => {
+  const withTitle = (title) => broadcast(HEAD_TOP + title + HEAD_DESCRIPTION);
+  const fails = (title, why) => {
+    const r = withTitle(title);
+    assert.equal(r.status, 1, `${why}: ${r.out}`);
+    assert.match(r.out, /snippets\/head\.liquid: <title> must render page_title/, why);
+  };
+  fails("{% capture t %}{% if page_title == blank %}x{% endif %}{{ shop.name }}{% endcapture %}<title>{{ t }}</title>\n", "page_title only tested, never printed");
+  fails("{% assign t = page_title %}{% assign t = shop.name %}<title>{{ t }}</title>\n", "reassigned before the title");
+  fails("{% capture t %}{{ page_title }}{% endcapture %}{% capture t %}{{ shop.name }}{% endcapture %}<title>{{ t }}</title>\n", "captured again before the title");
+  fails("{% assign t = page_title %}{% capture t %}{{ shop.name }}{% endcapture %}<title>{{ t }}</title>\n", "captured over the assign");
+  for (const ok of [
+    "{% capture t %}{{ page_title }} - {{ shop.name }}{% endcapture %}<title>{{ t }}</title>\n",
+    "{%- capture t -%}{%- if x -%}{{ y }}{%- else -%}{{- page_title -}}{%- endif -%}{%- endcapture -%}<title>{{ t | strip }}</title>\n",
+    "{% assign t = shop.name %}{% assign t = page_title | escape %}<title>{{ t }}</title>\n",
+  ]) assert.equal(withTitle(ok).status, 0, ok);
+});
+
+test("a description fallback in an else passes only when it prints a description of its own", () => {
+  const withElse = (fallback) => broadcast(HEAD_TOP + HEAD_TITLE + `{% if page_description %}\n  <meta name="description" content="{{ page_description | escape }}">\n${fallback}{% endif %}\n`);
+  const fails = (fallback, why) => {
+    const r = withElse(fallback);
+    assert.equal(r.status, 1, `${why}: ${r.out}`);
+    assert.match(r.out, /snippets\/head\.liquid: pages with no description of their own need a fallback description/, why);
+  };
+  fails('{% else %}\n  <meta name="description" content="">\n', "an empty content");
+  fails('{% else %}\n  <meta name="description" content="  {{ page_description | escape }}  ">\n', "the same blank page_description again");
+  fails('{% for i in list %}{% else %}<meta name="description" content="{{ shop.description }}">{% endfor %}\n', "an else of a for inside the if");
+  fails('{% unless a %}{% else %}<meta name="description" content="{{ shop.description }}">{% endunless %}\n', "an else of an unless inside the if");
+  fails('{% else %}\n  <meta name="robots" content="{{ shop.description }}">\n', "no description meta in the else");
+  for (const ok of [
+    '{% else %}\n  <meta name="description" content="{{ shop.description | escape }}">\n',
+    '{% else %}\n  <meta content="{{ shop.description | escape }}" name="description">\n',
+    '{% else %}{% for i in list %}{% else %}{% endfor %}\n  <meta name="description" content="{{ page_description | default: shop.description | escape }}">\n',
+  ]) assert.equal(withElse(ok).status, 0, ok);
+});
+
+test("a baseline written before snippets/head.liquid was read still matches; a head render inside a comment does not count", () => {
+  const noSearch = BROADCAST_LAYOUT.replace(/\{%- if request\.page_type == 'search' -%\}[\s\S]*?\{%- endif -%\}\n/, "");
+  const head = HEAD_TOP + HEAD_TITLE + HEAD_DESCRIPTION;
+  const old = JSON.stringify(["snippets/meta-tags.liquid: search result pages need <meta name=\"robots\" content=\"noindex, follow\">"]);
+  const known = guard({ "layout/theme.liquid": noSearch, "snippets/head.liquid": head, "scripts/qa/seo-basics-baseline.json": old });
+  assert.equal(known.status, 0, known.out);
+  assert.match(known.out, /known \(in baseline\): snippets\/head\.liquid: search result pages need/);
+  const fresh = guard({ "layout/theme.liquid": noSearch, "snippets/head.liquid": head });
+  assert.equal(fresh.status, 1, fresh.out);
+  assert.match(fresh.out, /^  snippets\/head\.liquid: search result pages need/m);
+
+  for (const commented of ["{% comment %}{% render 'head' %}{% endcomment %}", "{% # render 'head' %}"]) {
+    const r = broadcast(head, BROADCAST_LAYOUT.replace("{%- render 'head' -%}", commented));
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /<title> must render page_title/);
+    assert.doesNotMatch(r.out, /snippets\/head\.liquid/);
+  }
+});
+
 test("a commented-out block and an elsif for the homepage pass; an if that lets other pages in still fails", () => {
   const bad = ld(`{ "@type": "Organization", "url": {{ shop.url | append: page.url | json }} }`);
   const quiet = guard({

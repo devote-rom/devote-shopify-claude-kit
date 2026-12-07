@@ -82,27 +82,50 @@ function currentPageSiteUrls() {
   return out;
 }
 
-// <title> prints page_title itself, or a variable captured (or assigned) from it:
-// {% capture seo_title %}...{{ page_title }}...{% endcapture %} <title>{{ seo_title }}</title>.
+// Whether Liquid prints page_title: {{ page_title }}, or {{ x }} after `assign x = page_title`.
+// A page_title only tested in a condition prints nothing.
+function printsPageTitle(body) {
+  const names = ["page_title"];
+  for (const a of body.matchAll(/\bassign\s+(\w+)\s*=\s*(\w+)/g)) if (names.includes(a[2])) names.push(a[1]);
+  return new RegExp(`\\{\\{-?[^}]*\\b(${names.join("|")})\\b`).test(body);
+}
+
+// <title> prints page_title itself, or a variable whose last capture or assign before the title
+// prints it: {% capture seo_title %}...{{ page_title }}...{% endcapture %} <title>{{ seo_title }}</title>.
 function titleRendersPageTitle(text) {
   if (/<title>[\s\S]*?page_title[\s\S]*?<\/title>/.test(text)) return true;
-  const v = (text.match(/<title>\s*\{\{-?\s*(\w+)\s*(?:\|[^}]*)?-?\}\}\s*<\/title>/) || [])[1];
-  if (!v) return false;
-  const captured = [...text.matchAll(new RegExp(`\\{%-?\\s*capture\\s+${v}\\s*-?%\\}([\\s\\S]*?)\\{%-?\\s*endcapture\\s*-?%\\}`, "g"))];
-  return captured.some((c) => /\bpage_title\b/.test(c[1])) || new RegExp(`\\bassign\\s+${v}\\s*=\\s*page_title\\b`).test(text);
+  const title = text.match(/<title>\s*\{\{-?\s*(\w+)\s*(?:\|[^}]*)?-?\}\}\s*<\/title>/);
+  if (!title) return false;
+  const v = title[1];
+  const writes = new RegExp(`\\{%-?\\s*capture\\s+${v}\\s*-?%\\}([\\s\\S]*?)\\{%-?\\s*endcapture\\s*-?%\\}|\\bassign\\s+${v}\\s*=\\s*([^%\\n]*)`, "g");
+  const last = [...text.slice(0, title.index).matchAll(writes)].at(-1);
+  if (!last) return false;
+  return last[2] !== undefined ? /^page_title\b/.test(last[2]) : printsPageTitle(last[1]);
+}
+
+// Whether a branch prints a description meta whose content is not empty and not only
+// page_description again (blank in the branch that falls back).
+function printsOwnDescription(branch) {
+  for (const tag of branch.matchAll(/<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)) {
+    if (!/\bname\s*=\s*["']description["']/i.test(tag[0])) continue;
+    const content = tag[0].match(/\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')/i) || [];
+    const own = (content[1] ?? content[2] ?? "").replace(/\{\{-?\s*page_description\b(?:(?!default)[^}])*\}\}/g, "");
+    if (own.trim()) return true;
+  }
+  return false;
 }
 
 // A fallback written as the else of `{% if page_description %}` (Broadcast): the else that closes
-// that if, not one of an if nested inside it, has to print a description.
+// that if, not one of an if, unless, case or for nested inside it, has to print a description.
 function descriptionInElse(text) {
   for (const open of text.matchAll(/\{%-?\s*if\s+page_description(\s*!=\s*blank)?\s*-?%\}/g)) {
     let depth = 0, elseAt = -1;
-    const tags = /\{%-?\s*(if|unless|case|elsif|else|endif|endunless|endcase)\b[\s\S]*?%\}/g;
+    const tags = /\{%-?\s*(if|unless|case|for|tablerow|elsif|else|endif|endunless|endcase|endfor|endtablerow)\b[\s\S]*?%\}/g;
     tags.lastIndex = open.index + open[0].length;
     for (let m; (m = tags.exec(text));) {
-      if (["if", "unless", "case"].includes(m[1])) depth++;
+      if (["if", "unless", "case", "for", "tablerow"].includes(m[1])) depth++;
       else if (m[1].startsWith("end") && depth) depth--;
-      else if (m[1].startsWith("end")) { if (elseAt >= 0 && /name="description"/.test(text.slice(elseAt, m.index))) return true; break; }
+      else if (m[1].startsWith("end")) { if (elseAt >= 0 && printsOwnDescription(text.slice(elseAt, m.index))) return true; break; }
       else if (m[1] === "else" && !depth) elseAt = m.index;
     }
   }
@@ -117,11 +140,12 @@ const header = hasHeader ? read("sections/header.liquid") : "";
 if (!hasHeader && !existsSync(join(ROOT, "sections/header-group.json"))) console.log("  not checked: no sections/header.liquid or sections/header-group.json, so the header's hidden H1 was not looked for");
 // Horizon keeps the head tags in snippets/meta-tags; Broadcast in snippets/head, rendered from the
 // layout (a clean Broadcast theme failed five points here, 2 Dec 2026); older themes in the layout.
-// Problems name snippets/meta-tags.liquid unless snippets/head.liquid was read, so brand baselines
-// written before still match.
+// Problems name snippets/meta-tags.liquid unless snippets/head.liquid was read. A baseline written
+// before then names snippets/meta-tags.liquid for the same problem, and still matches (OLD_LABEL).
 const legacy = !existsSync(join(ROOT, "snippets/meta-tags.liquid"));
 const layout = read("layout/theme.liquid");
-const headSnippet = legacy && existsSync(join(ROOT, "snippets/head.liquid")) && /\{%-?\s*(render|include)\s+['"]head['"]/.test(layout);
+const layoutCode = layout.replace(COMMENT, "").replace(/\{%-?\s*#[\s\S]*?%\}/g, "");
+const headSnippet = legacy && existsSync(join(ROOT, "snippets/head.liquid")) && /\{%-?\s*(render|include)\s+['"]head['"]/.test(layoutCode);
 const meta = !legacy ? read("snippets/meta-tags.liquid") : headSnippet ? read("snippets/head.liquid") + "\n" + layout : layout;
 const metaFile = headSnippet ? "snippets/head.liquid" : "snippets/meta-tags.liquid";
 if (/<h1 class="visually-hidden">/.test(header)) problems.push("sections/header.liquid: a hidden H1 makes a second H1 on the homepage; the hero carries the H1");
@@ -160,6 +184,8 @@ if (existsSync(join(ROOT, "config/settings_data.json"))) {
 const BASE = join(dirname(fileURLToPath(import.meta.url)), "seo-basics-baseline.json");
 const known = existsSync(BASE) ? JSON.parse(readFileSync(BASE, "utf8")) : [];
 if (process.argv.includes("--write-baseline")) { (await import("node:fs")).writeFileSync(BASE, JSON.stringify(problems, null, 2) + "\n"); }
-const fresh = problems.filter((p) => !known.includes(p));
-for (const p of known.filter((k) => problems.includes(k))) console.log("  known (in baseline): " + p);
+const OLD_LABEL = (p) => p.replace(/^snippets\/head\.liquid: /, "snippets/meta-tags.liquid: ");
+const isKnown = (p) => known.includes(p) || known.includes(OLD_LABEL(p));
+const fresh = problems.filter((p) => !isKnown(p));
+for (const p of problems.filter(isKnown)) console.log("  known (in baseline): " + p);
 if (fresh.length) { for (const p of fresh) console.log("  " + p); process.exit(1); }

@@ -78,8 +78,9 @@ export function isAllowed(text) {
 }
 
 const lineAt = (src, i) => src.slice(0, i).split("\n").length;
-// Text that ends partway through a tag's name: "<", "</" or "<h", then name characters and Liquid.
-const TAG_NAME_SO_FAR = /<\/?(?:[\w:-]|{%[^%]*%}|{{[^}]*}})*$/;
+// A tag's name with Liquid in it: "<", "</" or "<h", then name characters and Liquid.
+const TAG_NAME_RUN = /<\/?(?:[\w:-]|{%[^%]*%}|{{[^}]*}})+/g;
+const FILL = "\u0002"; // stands where Liquid built a tag's name, until step 3 knows it was a tag
 
 // Check one Liquid statement (the inside of {{ }} as "echo ...", or one line of a tag).
 function liquidLiterals(stmt, at, push) {
@@ -120,7 +121,10 @@ export function findHardCoded(src) {
   //    sentence), {% %} leaves a separator (it starts or ends one). Liquid that builds a tag's name
   //    (<{% if h1 %}h1{% else %}h2{% endif %} class="...">, <{{ heading_tag }}>) leaves letters, so
   //    step 3 still reads a tag there and its attributes are never taken for text.
-  s = s.replace(/{{-?([\s\S]*?)-?}}|{%-?([\s\S]*?)-?%}/g, (whole, out, tag, i, str) => {
+  const inName = new Set();
+  for (const run of s.matchAll(TAG_NAME_RUN)) for (const l of run[0].matchAll(/{%[^%]*%}|{{[^}]*}}/g)) inName.add(run.index + l.index);
+  const named = [];
+  s = s.replace(/{{-?([\s\S]*?)-?}}|{%-?([\s\S]*?)-?%}/g, (whole, out, tag, i) => {
     const bodyAt = i + whole.indexOf(out ?? tag);
     if (out !== undefined) liquidLiterals(`echo ${out}`, bodyAt - 5, push);
     else if (/^\s*liquid\b/.test(tag)) {
@@ -130,12 +134,14 @@ export function findHardCoded(src) {
         off += line.length + 1;
       }
     } else liquidLiterals(tag, bodyAt, push);
-    if (TAG_NAME_SO_FAR.test(str.slice(Math.max(0, i - 400), i))) return whole.replace(/[^\n]/g, "x");
-    return out !== undefined ? blank(whole) : cut(whole);
+    const gone = out !== undefined ? blank(whole) : cut(whole);
+    if (!inName.has(i)) return gone;
+    named.push({ i, gone });
+    return whole.replace(/[^\n]/g, FILL);
   });
 
   // 3. Markup: check text attributes, then take the tags out.
-  s = s.replace(/<\/?([a-zA-Z][\w:-]*)((?:[^<>"']|"[^"]*"|'[^']*')*)\/?>|<![^>]*>/g, (whole, name, attrs, i) => {
+  s = s.replace(/<\/?([a-zA-Z\u0002][\w:\u0002-]*)((?:[^<>"']|"[^"]*"|'[^']*')*)\/?>|<![^>]*>/g, (whole, name, attrs, i) => {
     if (attrs) {
       const submit = /^input$/i.test(name) && /\btype\s*=\s*["']?(submit|button|reset)\b/i.test(attrs);
       for (const a of attrs.matchAll(/([\w:@.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)) {
@@ -148,6 +154,15 @@ export function findHardCoded(src) {
     }
     return cut(whole);
   });
+  // Liquid after a "<" that turned out not to start a tag ("Only <{{ n }} left") goes back to what
+  // step 2 leaves for any other Liquid, so the text reads as it always did.
+  let kept = "", at = 0;
+  for (const n of named) {
+    if (s[n.i] !== FILL) continue;
+    kept += s.slice(at, n.i) + n.gone;
+    at = n.i + n.gone.length;
+  }
+  s = kept + s.slice(at);
 
   // 4. What is left is text a shopper reads.
   for (const t of s.matchAll(/[^\u0001]+/g)) {
