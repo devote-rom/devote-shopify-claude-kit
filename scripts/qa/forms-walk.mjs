@@ -103,12 +103,16 @@ export function pagesFromSitemap(xml) {
 // ------------------------------------------------------------------------------ the walk
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let lastMiss = "";
 async function get(url, cookie = "", tries = 4) {
   for (let i = 0; i < tries; i++) {
-    const r = await pacedFetch(url, { redirect: "follow", headers: { "user-agent": "Mozilla/5.0 (Devote forms walk)", ...(cookie ? { cookie } : {}) } }).catch(() => null);
-    if (r && r.status === 429) { await sleep(2000 * (i + 1)); continue; }
-    if (!r || !r.ok || landedElsewhere(url, r.url)) return null;
-    return r.text();
+    const r = await pacedFetch(url, { redirect: "follow", headers: { "user-agent": "Mozilla/5.0 (Devote forms walk)", ...(cookie ? { cookie } : {}) } })
+      .catch((e) => { lastMiss = e.throttled ? e.message : `the request failed (${e.cause?.code || e.message})`; return null; });
+    if (r && r.status === 429) { lastMiss = "the store answered HTTP 429"; await sleep(2000 * (i + 1)); continue; }
+    if (!r) return null;
+    if (!r.ok) { lastMiss = `the store answered HTTP ${r.status}`; return null; }
+    lastMiss = landedElsewhere(url, r.url);
+    return lastMiss ? null : r.text();
   }
   return null;
 }
@@ -132,7 +136,7 @@ async function main() {
   const previewOf = (path) => { const u = new URL(path, previewBase); u.searchParams.set("preview_theme_id", theme); return u.toString(); };
 
   const home = await get(base + "/");
-  if (!home) { console.log(`NOT CHECKED: could not fetch ${base}/`); process.exit(1); }
+  if (!home) { console.log(`NOT CHECKED: could not fetch ${base}/: ${lastMiss}`); process.exit(1); }
   const paths = new Set(["/"]);
   const index = await get(base + "/sitemap.xml");
   for (const sm of pagesFromSitemap(index || "").filter((u) => /sitemap_pages/.test(u))) {
@@ -146,16 +150,20 @@ async function main() {
   const issues = [], notChecked = [];
   let withForms = 0;
   for (const path of paths) {
-    const [lh, ph] = [await get(new URL(path, base).toString()), await get(previewOf(path), cookie)];
+    const lh = await get(new URL(path, base).toString());
+    const liveMiss = lastMiss;
+    const ph = await get(previewOf(path), cookie);
     await sleep(300);
-    if (!lh || !ph || (themeOf(ph) && themeOf(ph) !== theme)) { notChecked.push(path); continue; }
+    if (!lh) { notChecked.push(`${path}: the live site: ${liveMiss}`); continue; }
+    if (!ph) { notChecked.push(`${path}: the preview: ${lastMiss}`); continue; }
+    if (themeOf(ph) && themeOf(ph) !== theme) { notChecked.push(`${path}: the preview served theme ${themeOf(ph)}, not ${theme}`); continue; }
     const live = { signatures: formSignatures(lh, { siteHost }), apps: formAppScripts(lh) };
     const preview = { signatures: formSignatures(ph, { siteHost }), apps: formAppScripts(ph) };
     if (live.signatures.length) withForms++;
     issues.push(...formIssues(path, live, preview));
   }
   for (const i of issues) console.log(`${i.level}  ${i.msg}`);
-  for (const p of notChecked) console.log(`NOT CHECKED  ${p}: could not fetch it on the live site or the preview`);
+  for (const p of notChecked) console.log(`NOT CHECKED  ${p}`);
   console.log(`Forms: ${paths.size} pages compared, ${withForms} with forms on the live site, ${issues.length} problems, ${notChecked.length} not checked.`);
   if (issues.length || notChecked.length) process.exit(1);
 }

@@ -31,10 +31,10 @@ process.exit(1);
 const html = (title, body) => `<!doctype html><html><head><title>${title}</title></head><body><main>${body}</main></body></html>`;
 const LOGIN = html("Account", '<h1>Log in</h1><form action="/account/login" method="post"><input type="hidden" name="form_type" value="customer_login"><input name="customer[email]"></form>');
 
-function startStore({ gated }) {
+function startStore({ gated, previewPassword }) {
   const server = createServer((req, res) => {
     const origin = `http://${req.headers.host}`;
-    const p = new URL(req.url, origin).pathname;
+    const u = new URL(req.url, origin), p = u.pathname;
     const send = (status, type, text, headers = {}) => { res.writeHead(status, { "content-type": type, ...headers }); res.end(text); };
     const page = (title, body) => send(200, "text/html; charset=utf-8", html(title, body));
     const go = (to) => send(302, "text/plain", "", { location: to });
@@ -46,7 +46,11 @@ function startStore({ gated }) {
     if (p === "/sitemap_pages_1.xml") return send(200, "application/xml", `<urlset>${pages.map((x) => `<url><loc>${origin}${x}</loc></url>`).join("")}</urlset>`);
     if (p === "/products.json") return send(200, "application/json", JSON.stringify({ products }));
     if (p === "/collections.json") return send(200, "application/json", JSON.stringify({ collections: [] }));
+    if (previewPassword && u.searchParams.has("preview_theme_id") && p === "/pages/open") return go("/password");
+    if (previewPassword && u.searchParams.has("preview_theme_id") && p === "/products/open") return go("/en-au/password");
+    if (p === "/password" || p === "/en-au/password") return page("Opening soon", "<h1>Opening soon</h1>");
     if (p === "/account/login") return send(200, "text/html; charset=utf-8", LOGIN);
+    if (p === "/account/register" || p === "/pages/account") return go("/account/login");
     if (p === "/pages/gated" || p === "/products/gated") return go("/account/login");
     if (p === "/pages/market") return go("/en-au/pages/market");
     if (p === "/en-au/pages/market") return page("Market", "<h1>Market page</h1>");
@@ -96,8 +100,24 @@ const carryover = (run, base) => run("carryover-walk.mjs", ["--store", "acme.mys
 test("forms: a page the store sends to its login page is NOT CHECKED and the walk exits 1", async (t) => {
   const base = await store(t, { gated: true });
   const r = await forms(setup(t).run, base);
-  assert.match(r.out, /NOT CHECKED +\/pages\/gated\b/, r.out);
+  assert.match(r.out, /NOT CHECKED +\/pages\/gated: .*login page came back/, r.out);
   assert.doesNotMatch(r.out, /NOT CHECKED +\/pages\/(open|market)\b/, r.out);
+  assert.equal(r.status, 1, r.out);
+});
+
+test("forms: an account page or a page named account sent to the login page is NOT CHECKED", async (t) => {
+  const base = await store(t, { gated: false });
+  const r = await forms(setup(t).run, base, { FORMS_PAGES: "/account/register,/pages/account" });
+  assert.match(r.out, /NOT CHECKED +\/account\/register: .*login page came back/, r.out);
+  assert.match(r.out, /NOT CHECKED +\/pages\/account: .*login page came back/, r.out);
+  assert.equal(r.status, 1, r.out);
+});
+
+test("forms: the preview landing on the password page, with or without a market prefix, is NOT CHECKED", async (t) => {
+  const base = await store(t, { gated: false, previewPassword: true });
+  const r = await forms(setup(t).run, base);
+  assert.match(r.out, /NOT CHECKED +\/pages\/open: the preview: .*password page came back/, r.out);
+  assert.match(r.out, /NOT CHECKED +\/products\/open: the preview: .*password page came back/, r.out);
   assert.equal(r.status, 1, r.out);
 });
 
