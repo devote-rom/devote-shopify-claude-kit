@@ -5,11 +5,12 @@
 // that two code reviews had missed.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { didNotCheck } from "../scripts/release-sweep.mjs";
 
 const KIT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const GIT_ENV = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_"))), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
@@ -31,7 +32,18 @@ process.exit(hits.length ? 1 : 0);
 `;
 }
 
-function setup(before, after) {
+const FIRST_COMMIT = `import { execFileSync } from "node:child_process";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
+try { execFileSync("git", ["rev-list", "--max-parents=0", "HEAD"], { cwd: ROOT, env, stdio: "pipe" }); }
+catch { console.log("  fake: could not read the theme as first pulled, so nothing was checked"); process.exit(1); }
+`;
+
+const SLOW = 'if (process.env.SWEEP_SLOW) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);\n';
+
+function setup(before, after, { gitless = [] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "release-sweep-test-"));
   const kit = join(dir, "kit"), repos = join(dir, "repos");
   for (const f of ["release-sweep.mjs", "platform.mjs"]) put(join(kit, "scripts", f), readFileSync(join(KIT, "scripts", f)));
@@ -46,12 +58,19 @@ function setup(before, after) {
     const repo = join(repos, name);
     put(join(repo, "layout", "theme.liquid"), "<html></html>\n");
     for (const [f, body] of Object.entries(sections)) put(join(repo, "sections", `${f}.liquid`), body);
+    if (gitless.includes(name)) continue;
     git(repo, "init", "-q");
     commitAll(repo, "theme");
   }
-  const run = () => spawnSync(process.execPath, [join(kit, "scripts", "release-sweep.mjs"), "--repos", repos, "--out", join(dir, "out.txt")], { cwd: kit, env: GIT_ENV, encoding: "utf8" });
+  const tmp = join(dir, "tmp");
+  mkdirSync(tmp);
+  const args = [join(kit, "scripts", "release-sweep.mjs"), "--repos", repos, "--out", join(dir, "out.txt")];
+  const opts = (env) => ({ cwd: kit, env: { ...GIT_ENV, TMP: tmp, TEMP: tmp, TMPDIR: tmp, ...env }, encoding: "utf8" });
+  const run = (env = {}) => spawnSync(process.execPath, args, opts(env));
+  const start = (env = {}) => spawn(process.execPath, args, opts(env));
   const clean = () => [kit, join(repos, "one"), join(repos, "two")].every((p) => git(p, "status", "--porcelain", "--ignored") === "");
-  return { dir, run, clean, out: () => readFileSync(join(dir, "out.txt"), "utf8") };
+  const leftovers = () => readdirSync(tmp).filter((f) => f.startsWith("release-sweep-"));
+  return { dir, run, start, clean, leftovers, out: () => readFileSync(join(dir, "out.txt"), "utf8") };
 }
 
 test("a guard change that adds a finding lists it as new and exits 1", () => {
@@ -100,5 +119,34 @@ test("the kit checkout and the theme repos are unchanged afterwards", () => {
   try {
     t.run();
     assert.ok(t.clean(), "git status is not clean");
+  } finally { rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+test("a repo whose guard says it checked nothing is NOT CHECKED and exits 1", () => {
+  const t = setup(FIRST_COMMIT, FIRST_COMMIT + "\n", { gitless: ["two"] });
+  try {
+    const r = t.run();
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /== one: no change/);
+    assert.match(r.stdout, /== two\n {2}NOT CHECKED fake\.mjs \(from\) did not check: fake: could not read the theme as first pulled/);
+    assert.match(r.stdout, /0 new, 0 lost, 1 NOT CHECKED \(two\)/);
+    assert.equal(didNotCheck(['sections/a.liquid:3: text "Could not read your cart, nothing was checked"']), null);
+  } finally { rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+test("a killed run leaves no temp folder behind", async () => {
+  const t = setup(SLOW + guard("OLD"), SLOW + guard("OLD") + "\n");
+  try {
+    const child = t.start({ SWEEP_SLOW: "1" });
+    const exited = new Promise((res) => child.on("exit", (code) => res(code)));
+    while (!t.leftovers().some((f) => f.startsWith("release-sweep-repo-"))) await new Promise((res) => setTimeout(res, 100));
+    child.kill("SIGINT");
+    const code = await exited;
+    if (process.platform !== "win32") {
+      assert.equal(code, 130);
+      assert.deepEqual(t.leftovers(), []);
+    }
+    t.run();
+    assert.deepEqual(t.leftovers(), []);
   } finally { rmSync(t.dir, { recursive: true, force: true }); }
 });

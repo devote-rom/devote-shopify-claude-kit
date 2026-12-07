@@ -17,7 +17,11 @@ const SKIP = new Set(["run-all.mjs", "ship-gate.mjs", "find-state-pages.mjs", "c
 const THEME_DIRS = ["layout", "sections", "snippets", "blocks", "templates", "config", "locales"];
 const ASSET_TEXT = /\.(js|mjs|css|liquid|json|svg)$/i;
 const GUARD_TIMEOUT = 5 * 60 * 1000;
-const GIT_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
+const GIT_ENV = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_"))), GIT_OPTIONAL_LOCKS: "0" };
+const STALE = /^release-sweep-(repo-)?[A-Za-z0-9]{6}$/;
+const LOCATION = /^[^\s:]+:\d+(:|$)/;
+const DID_NOT_CHECK = /not checked|nothing was checked|could not read/i;
+const live = new Set();
 
 const HELP = `node scripts/release-sweep.mjs [--from <ref>] [--to <ref>] [--repos <dir>] [--only <guard>] [--out <file>]
 
@@ -32,6 +36,13 @@ findings only --to has (new) and only --from has (lost). Run it before bumping .
            the folder this kit checkout sits in. Kit checkouts and worktrees are skipped.
   --only   one guard, e.g. no-hard-coded-text.
   --out    results file, appended per repo as it goes. Default: a new file in the temp folder.
+
+Each repo is copied to the temp folder first: its root files, theme folders, text files in assets/ and
+scripts/qa/*.json (its baselines). Not copied: design/, parity/, reviews/, .github/ and the rest of
+its scripts/. The static guards read none of them; the walks and deploy do, and they are not run here.
+A guard that prints "not checked", "nothing was checked" or "could not read" outside a file:line
+finding is NOT CHECKED for that repo. Run one sweep at a time: each start removes the temp folders
+an interrupted sweep left behind.
 
 Exits 1 when any repo has a new finding or could not be checked (NOT CHECKED).`;
 
@@ -92,7 +103,12 @@ export function themeRepos(dir, kit = KIT) {
     .sort((a, b) => a.localeCompare(b));
 }
 
-function stageRepo(repo, root) {
+function stageRepo(repo, tmp) {
+  let gitDir = null, prefix = "";
+  try { [gitDir, prefix = ""] = git(repo, ["rev-parse", "--absolute-git-dir", "--show-prefix"]).toString().split("\n").map((l) => l.trim()); } catch { gitDir = null; }
+  if (gitDir) writeFileSync(join(tmp, ".git"), `gitdir: ${gitDir}\n`);
+  const root = join(tmp, prefix);
+  mkdirSync(root, { recursive: true });
   for (const e of readdirSync(repo, { withFileTypes: true })) {
     if (e.isFile() && e.name !== ".git") copyFileSync(join(repo, e.name), join(root, e.name));
   }
@@ -100,9 +116,7 @@ function stageRepo(repo, root) {
   if (existsSync(join(repo, "assets"))) {
     cpSync(join(repo, "assets"), join(root, "assets"), { recursive: true, filter: (src) => statSync(src).isDirectory() || ASSET_TEXT.test(src) });
   }
-  let gitDir = null;
-  try { gitDir = git(repo, ["rev-parse", "--absolute-git-dir"]).toString().trim(); } catch { gitDir = null; }
-  if (gitDir) writeFileSync(join(root, ".git"), `gitdir: ${gitDir}\n`);
+  return root;
 }
 
 function installScripts(root, versionDir, repo) {
@@ -114,15 +128,18 @@ function installScripts(root, versionDir, repo) {
 }
 
 const problemLines = (out) => out.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("known (in baseline)"));
-const countsAsN = (l) => (/^[^\s:]+:\d+(:|$)/.test(l) ? l : l.replace(/\d+/g, "N"));
+const countsAsN = (l) => (LOCATION.test(l) ? l : l.replace(/\d+/g, "N"));
+export const didNotCheck = (lines) => lines.find((l) => !LOCATION.test(l) && DID_NOT_CHECK.test(l)) || null;
 
 export function runGuard(root, guard) {
   const r = spawnSync(process.execPath, [join(root, "scripts", "qa", guard)], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: GUARD_TIMEOUT });
   const errLines = (r.stderr || "").split("\n").map((l) => l.trim()).filter(Boolean);
   const firstErr = errLines.find((l) => /^\w*Error\b/.test(l)) || errLines[0] || "no output";
   if (r.error || r.status === null) return { error: `did not finish (${r.error ? r.error.message : r.signal})` };
-  if (r.status === 0) return { findings: [] };
   const lines = problemLines(r.stdout || "").map((l) => countsAsN(slashes(l).split(slashes(root)).join("<root>")));
+  const skipped = didNotCheck(lines);
+  if (skipped) return { error: `did not check: ${skipped}` };
+  if (r.status === 0) return { findings: [] };
   if (!lines.length || /^\s+at .+:\d+:\d+\)?\s*$/m.test(r.stderr || "")) return { error: `crashed: ${firstErr}` };
   return { findings: lines };
 }
@@ -152,9 +169,10 @@ function runVersion(root, version, guards, repo) {
 }
 
 export function sweepRepo(repo, versions, guards) {
-  const root = mkdtempSync(join(tmpdir(), "release-sweep-repo-"));
+  const tmp = mkdtempSync(join(tmpdir(), "release-sweep-repo-"));
+  live.add(tmp);
   try {
-    stageRepo(repo, root);
+    const root = stageRepo(repo, tmp);
     const [a, b] = versions.map((v) => runVersion(root, v, guards, repo));
     const errors = [...a.errors, ...b.errors];
     const failed = new Set(errors.map((e) => `${e.guard}: `));
@@ -163,8 +181,20 @@ export function sweepRepo(repo, versions, guards) {
   } catch (e) {
     return { added: [], lost: [], errors: [String(e.message).split("\n")[0]] };
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true });
+    live.delete(tmp);
   }
+}
+
+function removeStale() {
+  for (const e of readdirSync(tmpdir(), { withFileTypes: true })) {
+    if (e.isDirectory() && STALE.test(e.name)) rmSync(join(tmpdir(), e.name), { recursive: true, force: true });
+  }
+}
+
+function onSignal() {
+  for (const d of live) rmSync(d, { recursive: true, force: true });
+  process.exit(130);
 }
 
 export function repoReport(name, r) {
@@ -191,7 +221,10 @@ function prepareVersions(opts, work) {
 function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) { console.log(HELP); return 0; }
+  removeStale();
+  for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, onSignal);
   const work = mkdtempSync(join(tmpdir(), "release-sweep-"));
+  live.add(work);
   try {
     const { versions, guards } = prepareVersions(opts, work);
     const repos = themeRepos(opts.repos);
