@@ -215,3 +215,66 @@ test("sign-up pop-up apps are kept from loading; the store's own scripts are not
   for (const u of ["https://static.klaviyo.com/onsite/js/klaviyo.js?company_id=X", "https://static.klaviyo.com/onsite/js/fender_analytics.js", "https://widget.privy.com/assets/widget.js", "https://cdn.attn.tv/x/dtag.js"]) assert.ok(isPopupApp(u), u);
   for (const u of ["https://shop.example.com/cdn/shop/t/1/assets/theme.js", "https://shop.example.com/cart.js", "https://www.googletagmanager.com/gtm.js"]) assert.ok(!isPopupApp(u), u);
 });
+
+// A bot check is the store limiting this computer, not a broken page. "Enter shows results on /search"
+// FAILed with "shows no products" while its picture was the bot check ("Your connection needs to be
+// verified before you can proceed", a full deploy, 2 Dec 2026): Enter navigates by a key press, and
+// only ctx.goto looked for the bot check.
+import { readFileSync } from "node:fs";
+import { botCheckSignals, makeCtx } from "../scripts/qa/journeys-walk.mjs";
+import { showsBotCheck } from "../scripts/qa/pace.mjs";
+
+const fixture = (name) => readFileSync(new URL(`./fixtures/bot-check/${name}`, import.meta.url), "utf8");
+// What botCheckSignals reads in the browser, from the fixture's markup.
+function fakeDocument(html) {
+  const title = (html.match(/<title>([^<]*)<\/title>/i) || [])[1] || "";
+  const body = (html.match(/<body[^>]*>([\s\S]*)<\/body>/i) || [])[1] || "";
+  const innerText = body.replace(/<(script|style|noscript)\b[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  return { title, body: { innerText }, documentElement: { outerHTML: html } };
+}
+// A page whose evaluate runs the walk's own in-page function against the fixture.
+function fakePage(html) {
+  return {
+    url: () => "https://shop.example.com/search?q=tent",
+    evaluate: async (fn, ...args) => {
+      const before = globalThis.document;
+      globalThis.document = fakeDocument(html);
+      try { return fn(...args); } finally { globalThis.document = before; }
+    },
+    screenshot: async () => {},
+  };
+}
+const signalsOf = (name) => fakePage(fixture(name)).evaluate(botCheckSignals);
+const searchCtx = (name) => makeCtx({ page: fakePage(fixture(name)), base: new URL("https://shop.example.com/"), target: "live", viewport: "desktop", data: {}, selectors: {} });
+const noProducts = async () => ({ status: "fail", detail: "/search?q=tent shows no products" });
+
+test("bot check: Cloudflare's challenge page and Shopify's verify page are bot checks", async () => {
+  assert.equal(showsBotCheck(await signalsOf("cloudflare-challenge.html")), true);
+  assert.equal(showsBotCheck(await signalsOf("shopify-verify.html")), true, "from its text alone; the title is the shop's");
+  assert.equal(showsBotCheck({ title: "Verifying your connection..." }), true);
+  assert.equal(showsBotCheck({ html: '<script>window._cf_chl_opt={cType:"managed"}</script>' }), true);
+});
+
+test("bot check: a store page with loading text, Cloudflare's detection script or 'verify' in its copy is not one", async () => {
+  assert.equal(showsBotCheck(await signalsOf("search-no-results.html")), false);
+  assert.equal(showsBotCheck({ title: "Search: just a moment, tents | Example Store", text: "Verify you are human? Our team reviews every order." }), false);
+  assert.equal(showsBotCheck({}), false);
+});
+
+test("a step that fails on the bot check page is NOT CHECKED with the reason, never a FAIL", async () => {
+  for (const name of ["cloudflare-challenge.html", "shopify-verify.html"]) {
+    const ctx = searchCtx(name);
+    await assert.rejects(ctx.step("Enter shows results on /search", noProducts), (e) => e.notChecked === true && /bot check/.test(e.message), name);
+    assert.deepEqual(ctx.steps, [], `${name}: no fail recorded`);
+  }
+  const thrown = searchCtx("cloudflare-challenge.html");
+  await assert.rejects(thrown.step("Enter shows results on /search", async () => { throw new Error("no product grid"); }), (e) => e.notChecked === true);
+});
+
+test("a real search page with no results still FAILs", async () => {
+  const ctx = searchCtx("search-no-results.html");
+  assert.equal(await ctx.step("Enter shows results on /search", noProducts), false);
+  assert.deepEqual(ctx.steps.map((s) => [s.status, s.detail]), [["fail", "/search?q=tent shows no products"]]);
+  const passed = searchCtx("cloudflare-challenge.html");
+  assert.equal(await passed.step("a passing step", async () => ({ status: "pass" })), true, "a pass is never second-guessed");
+});

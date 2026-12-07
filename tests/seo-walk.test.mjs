@@ -296,3 +296,19 @@ test("any other read error is NOT CHECKED with its message, without a retry", as
   assert.match(r.error, /document\.head is null/);
   assert.equal(waited, false);
 });
+
+// A login-gated store loads the page, then sends a guest to /account/login with JavaScript. The read
+// after the walk's wait then succeeds on the login page, and the walk reported the login page's
+// title and tags under the page's name (reproduced on a local page, 7 Dec 2026).
+test("a page already on the store's login page when read is NOT CHECKED, not read as the page", async () => {
+  const r = await readSettled(fakePage({ url: "https://shop.test/account/login" }), () => {}, WANTED, { waitMs: 1 });
+  assert.match(r.error, /login page came back/);
+  assert.equal(r.data, undefined);
+  const localised = await readSettled(fakePage({ url: "https://shop.test/en-au/account/login?return_url=%2Fproducts%2Fx" }), () => {}, WANTED, { waitMs: 1 });
+  assert.match(localised.error, /login page came back/);
+});
+
+test("the login page is read when it is the page asked for, and a redirect before the read is not a failure", async () => {
+  assert.deepEqual(await readSettled(fakePage({ url: "https://shop.test/account/login" }), () => {}, "https://shop.test/account/login", { waitMs: 1 }), { data: { h1s: [] } });
+  assert.deepEqual(await readSettled(fakePage({ url: "https://shop.test/en-au/products/x" }), () => {}, WANTED, { waitMs: 1 }), { data: { h1s: [] } });
+});

@@ -21,7 +21,7 @@ import { join } from "node:path";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { onPasswordPage } from "./preview-session.mjs";
+import { landedElsewhere } from "./preview-session.mjs";
 import { speedPages } from "./page-list.mjs";
 import { execCli } from "../platform.mjs";
 
@@ -81,7 +81,10 @@ async function lighthouse(url, desktop, i, cookie) {
   const r = JSON.parse(readFileSync(out, "utf8"));
   if (!r.audits) throw new Error(`Lighthouse returned no audits for ${url}: ${JSON.stringify(r.runtimeError || r.error)}`);
   const finalUrl = r.finalDisplayedUrl || r.finalUrl;
-  if (onPasswordPage(finalUrl)) throw new Error(`NOT CHECKED: ${url} ended on the store password page, so the score would be the password page's`);
+  // A login-gated store sends guests to login with JavaScript after load, and Lighthouse scored the
+  // login page under the page's name (7 Dec 2026); the password page did the same before launch.
+  const elsewhere = landedElsewhere(url, finalUrl);
+  if (elsewhere) throw new Error(`NOT CHECKED: ${url}: ${elsewhere}, so the score would be that page's`);
   const reqs = r.audits["network-requests"].details.items;
   return {
     score: Math.round(r.categories.performance.score * 100),
