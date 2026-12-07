@@ -62,6 +62,31 @@ test("passes settings, translations, schema, code and punctuation", () => {
   assert.deepEqual(findHardCoded(src), []);
 });
 
+// A theme that switches a heading between h1 and h2 builds the tag name in Liquid. Read as text, its
+// attributes failed as `text "class="section__block ..." >"` on a section with no typed-in copy.
+test("a tag whose name is built in Liquid is a tag, and typed-in text inside it still fails", () => {
+  const clean = [
+    '<{% if block.settings.heading_h1 %}h1{% else %}h2{% endif %} class="section__block section__block--heading md-down:px-gutter {{ block.settings.heading_size }}" {{ block.shopify_attributes }}>',
+    '  <span class="contained-heading inline-block">{{- collection.title | escape -}}</span>',
+    "</{% if block.settings.heading_h1 %}h1{% else %}h2{% endif %}>",
+    '<{%- if link == blank -%}button{%- else -%}a{%- endif -%} class="btn" {% if link == blank %}role="link" aria-disabled="true"{% else %}href="{{ link }}"{% endif %}>{{ block.settings.label | escape }}</{%- if link == blank -%}button{%- else -%}a{%- endif -%}>',
+    '<{{ heading_tag }} class="title">{{ section.settings.heading | escape }}</{{ heading_tag }}>',
+    "<h{{ level }} class=\"title\">{{ section.settings.heading | escape }}</h{{ level }}>",
+  ].join("\n");
+  assert.deepEqual(findHardCoded(clean), []);
+
+  const typed = [
+    '<{% if x %}h1{% else %}h2{% endif %} class="a">Free shipping</{% if x %}h1{% else %}h2{% endif %}>',
+    '<{{ tag }} class="b" aria-label="Close menu"></{{ tag }}>',
+    "<{{ tag }} class=\"c\">{{ 'Shop now' }}</{{ tag }}>",
+  ].join("\n");
+  assert.deepEqual(findHardCoded(typed), [
+    { line: 1, kind: "text", text: "Free shipping" },
+    { line: 2, kind: "aria-label=", text: "Close menu" },
+    { line: 3, kind: "liquid string", text: "Shop now" },
+  ]);
+});
+
 test("an exception passes only with the marker and a reason", () => {
   assert.deepEqual(texts("{% # hard-coded-ok: brand name, never changes %}\n<span>Devote</span>"), []);
   assert.deepEqual(texts("<span>Devote</span>{% # hard-coded-ok: brand name %}"), []);

@@ -82,19 +82,52 @@ function currentPageSiteUrls() {
   return out;
 }
 
+// <title> prints page_title itself, or a variable captured (or assigned) from it:
+// {% capture seo_title %}...{{ page_title }}...{% endcapture %} <title>{{ seo_title }}</title>.
+function titleRendersPageTitle(text) {
+  if (/<title>[\s\S]*?page_title[\s\S]*?<\/title>/.test(text)) return true;
+  const v = (text.match(/<title>\s*\{\{-?\s*(\w+)\s*(?:\|[^}]*)?-?\}\}\s*<\/title>/) || [])[1];
+  if (!v) return false;
+  const captured = [...text.matchAll(new RegExp(`\\{%-?\\s*capture\\s+${v}\\s*-?%\\}([\\s\\S]*?)\\{%-?\\s*endcapture\\s*-?%\\}`, "g"))];
+  return captured.some((c) => /\bpage_title\b/.test(c[1])) || new RegExp(`\\bassign\\s+${v}\\s*=\\s*page_title\\b`).test(text);
+}
+
+// A fallback written as the else of `{% if page_description %}` (Broadcast): the else that closes
+// that if, not one of an if nested inside it, has to print a description.
+function descriptionInElse(text) {
+  for (const open of text.matchAll(/\{%-?\s*if\s+page_description(\s*!=\s*blank)?\s*-?%\}/g)) {
+    let depth = 0, elseAt = -1;
+    const tags = /\{%-?\s*(if|unless|case|elsif|else|endif|endunless|endcase)\b[\s\S]*?%\}/g;
+    tags.lastIndex = open.index + open[0].length;
+    for (let m; (m = tags.exec(text));) {
+      if (["if", "unless", "case"].includes(m[1])) depth++;
+      else if (m[1].startsWith("end") && depth) depth--;
+      else if (m[1].startsWith("end")) { if (elseAt >= 0 && /name="description"/.test(text.slice(elseAt, m.index))) return true; break; }
+      else if (m[1] === "else" && !depth) elseAt = m.index;
+    }
+  }
+  return false;
+}
+
 const problems = [];
 // Not every theme has sections/header.liquid (one older theme, 27 Nov 2026, crashed the guard with
 // ENOENT on every run). A header group's sections are checked below with the other groups.
 const hasHeader = existsSync(join(ROOT, "sections/header.liquid"));
 const header = hasHeader ? read("sections/header.liquid") : "";
 if (!hasHeader && !existsSync(join(ROOT, "sections/header-group.json"))) console.log("  not checked: no sections/header.liquid or sections/header-group.json, so the header's hidden H1 was not looked for");
-// Horizon keeps the head tags in snippets/meta-tags; older themes keep them in the layout.
+// Horizon keeps the head tags in snippets/meta-tags; Broadcast in snippets/head, rendered from the
+// layout (a clean Broadcast theme failed five points here, 2 Dec 2026); older themes in the layout.
+// Problems name snippets/meta-tags.liquid unless snippets/head.liquid was read, so brand baselines
+// written before still match.
 const legacy = !existsSync(join(ROOT, "snippets/meta-tags.liquid"));
-const meta = legacy ? read("layout/theme.liquid") : read("snippets/meta-tags.liquid");
+const layout = read("layout/theme.liquid");
+const headSnippet = legacy && existsSync(join(ROOT, "snippets/head.liquid")) && /\{%-?\s*(render|include)\s+['"]head['"]/.test(layout);
+const meta = !legacy ? read("snippets/meta-tags.liquid") : headSnippet ? read("snippets/head.liquid") + "\n" + layout : layout;
+const metaFile = headSnippet ? "snippets/head.liquid" : "snippets/meta-tags.liquid";
 if (/<h1 class="visually-hidden">/.test(header)) problems.push("sections/header.liquid: a hidden H1 makes a second H1 on the homepage; the hero carries the H1");
 for (const p of currentPageSiteUrls()) problems.push(p);
-if (!/page_type == 'search'[\s\S]{0,120}noindex/.test(meta)) problems.push("snippets/meta-tags.liquid: search result pages need <meta name=\"robots\" content=\"noindex, follow\">");
-if (!/if page_description == blank/.test(meta)) problems.push("snippets/meta-tags.liquid: pages with no description of their own need a fallback description");
+if (!/page_type == 'search'[\s\S]{0,120}noindex/.test(meta)) problems.push(`${metaFile}: search result pages need <meta name="robots" content="noindex, follow">`);
+if (!/if page_description == blank/.test(meta) && !descriptionInElse(meta)) problems.push(`${metaFile}: pages with no description of their own need a fallback description`);
 
 // Section groups render on every page, so an H1 in one is a second H1 on every page that has its own.
 const json = (p) => JSON.parse(read(p).replace(/\/\*[\s\S]*?\*\//g, ""));
@@ -109,10 +142,9 @@ if (existsSync(join(ROOT, "templates/index.json"))) {
   if (h1s.length > 1) problems.push(`templates/index.json: ${h1s.length} sections hard-code an <h1> (${h1s.join(", ")}); the homepage gets one`);
 }
 // The tags every page needs come from these two files; a rebuild that drops one loses it site-wide.
-if (!/<title>[\s\S]*?page_title[\s\S]*?<\/title>/.test(meta)) problems.push("snippets/meta-tags.liquid: <title> must render page_title");
-if (!/rel="canonical"[\s\S]{0,40}canonical_url/.test(meta)) problems.push("snippets/meta-tags.liquid: <link rel=\"canonical\"> must render canonical_url");
-if (!/name="description"/.test(meta)) problems.push("snippets/meta-tags.liquid: no <meta name=\"description\">");
-const layout = read("layout/theme.liquid");
+if (!titleRendersPageTitle(meta)) problems.push(`${metaFile}: <title> must render page_title`);
+if (!/rel="canonical"[\s\S]{0,40}canonical_url/.test(meta)) problems.push(`${metaFile}: <link rel="canonical"> must render canonical_url`);
+if (!/name="description"/.test(meta)) problems.push(`${metaFile}: no <meta name="description">`);
 if (!legacy && !/render 'meta-tags'|render "meta-tags"/.test(layout)) problems.push("layout/theme.liquid: does not render snippets/meta-tags");
 if (!/<html[^>]*\slang="\{\{/.test(layout)) problems.push("layout/theme.liquid: <html> needs lang=\"{{ request.locale.iso_code }}\"");
 // A new theme starts with no favicon: the old theme's lives in its own settings, not the store's, so a

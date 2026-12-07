@@ -115,6 +115,99 @@ test("the shop's own url passes, and so do other objects' urls and a block print
   assert.equal(r.status, 0, r.out);
 });
 
+// Broadcast keeps its head tags in snippets/head.liquid, rendered from the layout: the title from a
+// captured variable, and the description fallback as the last branch of an if/elsif/else. A clean
+// Broadcast theme failed five points, each named as snippets/meta-tags.liquid, a file it does not have.
+const BROADCAST_LAYOUT = `<!doctype html>
+<html class="no-js" lang="{{ request.locale.iso_code }}">
+  <head>
+    {%- render 'head' -%}
+    {%- if request.page_type == 'search' -%}
+      <meta name="robots" content="noindex, follow">
+    {%- endif -%}
+    {{ content_for_header }}
+  </head>
+  <body>{% sections 'header-group' %}{{ content_for_layout }}</body>
+</html>
+`;
+const HEAD_TITLE = `{% capture seo_title %}
+    {% assign title_content = page_title %}
+    {% if template == 'password' %}
+      {% assign title_content = shop.name %}
+    {%- endif -%}
+    {{ title_content }}
+    {% unless page_title contains shop.name %}
+      &ndash; {{ shop.name }}
+    {% endunless %}
+  {% endcapture %}
+
+<title>{{ seo_title }}</title>
+`;
+const HEAD_DESCRIPTION = `{% if page_description %}
+  <meta name="description" content="{{ page_description | escape }}">
+
+  {% elsif template contains 'product' %}
+  {% if product.description != blank %}
+    <meta name="description" content="{{ product.description | strip_html | truncate: 160 }}">
+  {% else %}
+    <meta name="description" content="{{ product.title | escape }}">
+  {% endif %}
+
+{% elsif template contains 'collection' %}
+  <meta name="description" content="{{ collection.title | escape }}">
+
+{% else %}
+  <meta name="description" content="{{ shop.description | escape }}">
+{% endif %}
+`;
+const HEAD_TOP = `<meta charset="UTF-8">
+<link rel="canonical" href="{{ canonical_url }}">
+
+{% if settings.favicon %}
+  <link rel="icon" type="image/png" href="{{ settings.favicon | image_url: width: 32, height: 32 }}">
+{% endif %}
+`;
+const broadcast = (head, layout = BROADCAST_LAYOUT) => guard({ "layout/theme.liquid": layout, "snippets/head.liquid": head });
+
+test("a Broadcast theme with its head tags in snippets/head.liquid passes", () => {
+  const r = broadcast(HEAD_TOP + HEAD_TITLE + HEAD_DESCRIPTION + "{% render 'social-meta' %}\n");
+  assert.equal(r.status, 0, r.out);
+});
+
+test("a Broadcast theme still fails each head tag it really lacks, named in snippets/head.liquid", () => {
+  // No else: a page with no description of its own gets none.
+  const noFallback = broadcast(HEAD_TOP + HEAD_TITLE + `{% if page_description %}\n  <meta name="description" content="{{ page_description | escape }}">\n{% endif %}\n`);
+  assert.equal(noFallback.status, 1, noFallback.out);
+  assert.match(noFallback.out, /^  snippets\/head\.liquid: pages with no description of their own need a fallback description$/m);
+  // The else belongs to an if nested in a branch, not to the page_description one.
+  const nestedElse = broadcast(HEAD_TOP + HEAD_TITLE + `{% if page_description %}\n  <meta name="description" content="{{ page_description | escape }}">\n  {% if x %}<p>a</p>{% else %}<meta name="description" content="{{ shop.description }}">{% endif %}\n{% endif %}\n`);
+  assert.match(nestedElse.out, /snippets\/head\.liquid: pages with no description of their own need a fallback description/, nestedElse.out);
+  // The captured title never prints page_title.
+  const shopTitle = broadcast(HEAD_TOP + `{% capture seo_title %}{{ shop.name }}{% endcapture %}\n<title>{{ seo_title }}</title>\n` + HEAD_DESCRIPTION);
+  assert.equal(shopTitle.status, 1, shopTitle.out);
+  assert.match(shopTitle.out, /^  snippets\/head\.liquid: <title> must render page_title$/m);
+  assert.doesNotMatch(shopTitle.out, /fallback description|canonical/);
+});
+
+test("a theme with no title or canonical anywhere fails, head snippet or not", () => {
+  const bare = HEAD_DESCRIPTION + '<link rel="icon" href="{{ settings.favicon | image_url: width: 32 }}">\n';
+  const r = broadcast(bare);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /snippets\/head\.liquid: <title> must render page_title/);
+  assert.match(r.out, /snippets\/head\.liquid: <link rel="canonical"> must render canonical_url/);
+  // A snippets/head.liquid the layout never renders puts nothing on the page.
+  const unrendered = broadcast(HEAD_TOP + HEAD_TITLE + HEAD_DESCRIPTION, BROADCAST_LAYOUT.replace("{%- render 'head' -%}", ""));
+  assert.equal(unrendered.status, 1, unrendered.out);
+  assert.match(unrendered.out, /<title> must render page_title/);
+  assert.match(unrendered.out, /<link rel="canonical"> must render canonical_url/);
+  assert.match(unrendered.out, /no <meta name="description">/);
+  // An older theme with its head in the layout and no title or canonical: the same lines as before.
+  const layoutOnly = guard({ "sections/header.liquid": HEADER, "layout/theme.liquid": LAYOUT.replace(/<title>.*\n/, "").replace(/<link rel="canonical".*\n/, "") });
+  assert.equal(layoutOnly.status, 1, layoutOnly.out);
+  assert.match(layoutOnly.out, /^  snippets\/meta-tags\.liquid: <title> must render page_title$/m);
+  assert.match(layoutOnly.out, /^  snippets\/meta-tags\.liquid: <link rel="canonical"> must render canonical_url$/m);
+});
+
 test("a commented-out block and an elsif for the homepage pass; an if that lets other pages in still fails", () => {
   const bad = ld(`{ "@type": "Organization", "url": {{ shop.url | append: page.url | json }} }`);
   const quiet = guard({

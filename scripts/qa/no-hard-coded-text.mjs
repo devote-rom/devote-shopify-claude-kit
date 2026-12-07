@@ -78,6 +78,8 @@ export function isAllowed(text) {
 }
 
 const lineAt = (src, i) => src.slice(0, i).split("\n").length;
+// Text that ends partway through a tag's name: "<", "</" or "<h", then name characters and Liquid.
+const TAG_NAME_SO_FAR = /<\/?(?:[\w:-]|{%[^%]*%}|{{[^}]*}})*$/;
 
 // Check one Liquid statement (the inside of {{ }} as "echo ...", or one line of a tag).
 function liquidLiterals(stmt, at, push) {
@@ -115,8 +117,10 @@ export function findHardCoded(src) {
   );
 
   // 2. Liquid: check its string literals, then take it out. {{ }} leaves spaces (it sits inside a
-  //    sentence), {% %} leaves a separator (it starts or ends one).
-  s = s.replace(/{{-?([\s\S]*?)-?}}|{%-?([\s\S]*?)-?%}/g, (whole, out, tag, i) => {
+  //    sentence), {% %} leaves a separator (it starts or ends one). Liquid that builds a tag's name
+  //    (<{% if h1 %}h1{% else %}h2{% endif %} class="...">, <{{ heading_tag }}>) leaves letters, so
+  //    step 3 still reads a tag there and its attributes are never taken for text.
+  s = s.replace(/{{-?([\s\S]*?)-?}}|{%-?([\s\S]*?)-?%}/g, (whole, out, tag, i, str) => {
     const bodyAt = i + whole.indexOf(out ?? tag);
     if (out !== undefined) liquidLiterals(`echo ${out}`, bodyAt - 5, push);
     else if (/^\s*liquid\b/.test(tag)) {
@@ -126,6 +130,7 @@ export function findHardCoded(src) {
         off += line.length + 1;
       }
     } else liquidLiterals(tag, bodyAt, push);
+    if (TAG_NAME_SO_FAR.test(str.slice(Math.max(0, i - 400), i))) return whole.replace(/[^\n]/g, "x");
     return out !== undefined ? blank(whole) : cut(whole);
   });
 
