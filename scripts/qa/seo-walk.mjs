@@ -21,7 +21,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyCookies, cookieHeader, mergeCookies, onPasswordPage } from "./preview-session.mjs";
+import { applyCookies, cookieHeader, mergeCookies, onLoginPage, onPasswordPage } from "./preview-session.mjs";
 import { isMain } from "../platform.mjs";
 import { pacedGoto, pacedFetch } from "./pace.mjs";
 import { pathList } from "./page-list.mjs";
@@ -385,17 +385,22 @@ export function withPreview(path, base) {
 // ends up somewhere else, or still cannot be read, is NOT CHECKED, never read as the page asked for.
 export const NAVIGATED = /Execution context was destroyed|Cannot find context with specified id|Target closed|navigat/i;
 
+// A read that succeeds can still be the login page, when the gate's redirect finished before the
+// read; the walk reported the login page's title and tags under the page's name (reproduced on a
+// local page, 7 Dec 2026). So a successful read counts only if the page is not the login page.
 export async function readSettled(page, read, wantedUrl, { waitMs = 10000 } = {}) {
+  const asked = new URL(wantedUrl).pathname;
+  const unlessLogin = (data) => (onLoginPage(page.url(), asked) ? { error: "the store's login page came back, not the page (the store is open to logged-in customers only)" } : { data });
   try {
-    return { data: await page.evaluate(read) };
+    return unlessLogin(await page.evaluate(read));
   } catch (e) {
     if (!NAVIGATED.test(e.message)) return { error: `could not read the page: ${e.message}` };
   }
   await page.waitForNavigation({ waitUntil: "load", timeout: waitMs }).catch(() => {});
   const landed = new URL(page.url());
-  if (landed.pathname !== new URL(wantedUrl).pathname) return { error: `the page went to ${landed.pathname} while it was read (a login gate or a redirect)` };
+  if (landed.pathname !== asked) return { error: `the page went to ${landed.pathname} while it was read (a login gate or a redirect)` };
   try {
-    return { data: await page.evaluate(read) };
+    return unlessLogin(await page.evaluate(read));
   } catch (e) {
     return { error: `the page kept navigating while it was read: ${e.message}` };
   }

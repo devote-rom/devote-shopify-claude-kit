@@ -84,6 +84,19 @@ export function onLoginPage(url, asked = "/") {
   } catch { return false; }
 }
 
+/**
+ * Why a measurement that ended at `landed` is not the page `asked` for (the store's password or
+ * login page), or "" when it is. For a walk that only learns afterwards where the page went, such as
+ * the speed walk from Lighthouse's report.
+ */
+export function landedElsewhere(asked, landed) {
+  if (onPasswordPage(landed)) return "the store password page came back, not the page (set .storefront-password or STOREFRONT_PASSWORD)";
+  let path = "/";
+  try { path = new URL(String(asked)).pathname; } catch {}
+  if (onLoginPage(landed, path)) return "the store's login page came back, not the page (the store is open to logged-in customers only)";
+  return "";
+}
+
 const NAVIGATED = /Execution context was destroyed|Cannot find context with specified id|detached Frame/i;
 
 /**

@@ -85,6 +85,18 @@ export function isBotCheck(status, title = "") {
   return status === 429 || (status === 503 && BOT_CHECK.test(title)) || new RegExp(`^(${BOT_CHECK.source})`, "i").test(title.trim());
 }
 
+// What only a bot check page says or carries: Shopify's "Your connection needs to be verified before
+// you can proceed" and Cloudflare's challenge wording, and the challenge page's own script and markup.
+// Cloudflare's detection script (/cdn-cgi/challenge-platform/scripts/jsd/) runs on ordinary pages too,
+// so only the challenge page's orchestrate script counts.
+const BOT_CHECK_TEXT = /connection needs to be verified|verify you are human by completing the action below|needs to review the security of your connection before proceeding/i;
+const BOT_CHECK_MARKUP = /window\._cf_chl_opt\b|\/cdn-cgi\/challenge-platform\/h\/[a-z]\/orchestrate\/|\bid=["']challenge-(?:form|error-text|stage|running)["']/i;
+
+/** Whether a page that loaded (its title, visible text and markup) is a bot check rather than the page. */
+export function showsBotCheck({ title = "", text = "", html = "" } = {}) {
+  return new RegExp(`^(${BOT_CHECK.source})`, "i").test(String(title).trim()) || BOT_CHECK_TEXT.test(text) || BOT_CHECK_MARKUP.test(html);
+}
+
 /** page.goto, paced, noting a 429 or bot check. Returns what page.goto returns, or { error }. */
 export async function pacedGoto(page, url, opts) {
   await pace(url);

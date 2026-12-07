@@ -73,7 +73,7 @@ import {
 import { pageList } from "./page-list.mjs";
 import { withPreview } from "./seo-walk.mjs";
 import { isMain } from "../platform.mjs";
-import { BOT_CHECK, CATALOGUE_THROTTLED_MESSAGE, noteThrottle, pace, pacedGoto, pacedFetch } from "./pace.mjs";
+import { BOT_CHECK, CATALOGUE_THROTTLED_MESSAGE, noteThrottle, pace, pacedGoto, pacedFetch, showsBotCheck } from "./pace.mjs";
 import { PHONE } from "./screens.mjs";
 
 const PRODUCT_JS = new Map();
@@ -446,7 +446,14 @@ function installHelpers() {
 
 // --------------------------------------------------------------------------------- the runner
 
-function makeCtx({ page, base, target, viewport, data, selectors }) {
+/** Runs in the browser: what showsBotCheck reads from the page on screen. */
+export function botCheckSignals() {
+  return { title: document.title || "", text: (document.body?.innerText || "").slice(0, 5000), html: (document.documentElement?.outerHTML || "").slice(0, 100000) };
+}
+const onBotCheck = (page) => page.evaluate(botCheckSignals).then(showsBotCheck, () => false);
+const botCheckError = (where) => Object.assign(new Error(`${where}: the store showed its bot check instead of the page (too many loads from this address); run the walk again later`), { notChecked: true });
+
+export function makeCtx({ page, base, target, viewport, data, selectors }) {
   const ctx = {
     page, base, target, viewport, data, selectors, steps: [],
     url: (path) => withPreview(path, base),
@@ -462,8 +469,7 @@ function makeCtx({ page, base, target, viewport, data, selectors }) {
       if (res?.error) throw Object.assign(new Error(`${path} would not load: ${res.error}`), { notChecked: true });
       if (onPasswordPage(page.url())) throw Object.assign(new Error(`${path}: the store password page came back (set .storefront-password or STOREFRONT_PASSWORD)`), { notChecked: true });
       // Shopify's bot check ("Just a moment... Your connection needs to be verified") after too many loads
-      if (await page.evaluate(() => /^just a moment/i.test(document.title) || /connection needs to be verified/i.test(document.body?.innerText || "")).catch(() => false))
-        throw Object.assign(new Error(`${path}: the store showed its bot check instead of the page (too many loads from this address); run the walk again later`), { notChecked: true });
+      if (await onBotCheck(page)) throw botCheckError(path);
       if (res && res.status() >= 400) throw Object.assign(new Error(`${path} returned ${res.status()}`), { status: res.status() });
       await page.waitForNetworkIdle({ idleTime: 500, timeout: 6000 }).catch(() => {});
       await page.mouse.move(2, innerHeightOf(viewport) - 2).catch(() => {});
@@ -512,6 +518,9 @@ function makeCtx({ page, base, target, viewport, data, selectors }) {
         if (e.notChecked || e.throttled) throw Object.assign(e, { notChecked: true });
         r = { status: "fail", detail: e.status ? e.message : `stopped: ${e.message.split("\n")[0]}` };
       }
+      // A click or key press can land on the bot check too, and Enter on search read it as "no products"
+      // (2 Dec 2026): a step that did not pass on the bot check page is not checked, never a fail.
+      if (["fail", "notfound"].includes(r.status) && await onBotCheck(page)) throw botCheckError(name);
       const rec = { name, status: r.status, detail: r.detail || "" };
       if (target === "preview" && ["fail", "notfound"].includes(r.status)) {
         rec.shot = join("parity", "journeys", `${slugOf(ctx.journey)}-${viewport}-${slugOf(name)}.png`);

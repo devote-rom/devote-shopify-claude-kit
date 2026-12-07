@@ -3,7 +3,7 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cookiesFrom, mergeCookies, onLoginPage, onPasswordPage, servesShopify, settledRead, unlock, walkTarget } from "../scripts/qa/preview-session.mjs";
+import { cookiesFrom, landedElsewhere, mergeCookies, onLoginPage, onPasswordPage, servesShopify, settledRead, unlock, walkTarget } from "../scripts/qa/preview-session.mjs";
 
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
@@ -183,4 +183,16 @@ test("a locked browser profile does not end the run; any other error still does"
   assert.equal(run("EPERM", "/tmp/puppeteer_dev_firefox_profile-abc/x.sqlite").status, 0);
   assert.notEqual(run("EBUSY", "D:\\tmp\\other\\lockfile").status, 0);
   assert.notEqual(run("ENOENT", "/tmp/puppeteer_dev_chrome_profile-abc/lockfile").status, 0);
+});
+
+// The speed walk only learns where Lighthouse ended up from its report. On a page that sends guests to
+// login with JavaScript after load, Lighthouse 12 reported finalDisplayedUrl /account/login and the
+// walk printed the login page's score (100, 2 KB) as the page's and exited 0 (local page, 7 Dec 2026).
+test("landedElsewhere: Lighthouse ending on the login or password page is not the page's score", () => {
+  assert.match(landedElsewhere("http://127.0.0.1:8931/products/x?pb=0", "http://127.0.0.1:8931/account/login"), /login page came back/);
+  assert.match(landedElsewhere("https://example.com/?preview_theme_id=1&pb=0", "https://example.com/en-au/account/login?return_url=%2F"), /login page came back/);
+  assert.match(landedElsewhere("https://example.com/", "https://example.com/password"), /password page came back/);
+  assert.equal(landedElsewhere("https://example.com/products/x?pb=0", "https://example.com/products/x"), "");
+  assert.equal(landedElsewhere("https://example.com/products/x", "https://example.com/en-au/products/x"), "", "a market redirect is still the page");
+  assert.equal(landedElsewhere("https://example.com/account/login", "https://example.com/account/login"), "", "the login page asked for is measured");
 });
