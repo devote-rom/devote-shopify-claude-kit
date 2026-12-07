@@ -111,6 +111,21 @@ test("a < before Liquid in prose is not read as a tag up to a later >", () => {
   ].join("\n")), []);
 });
 
+// A tag whose name is typed and whose attributes Liquid adds stays a tag, whatever the attributes:
+// <product-form{% if x %} hidden{% endif %}> failed as text "<product-form" on one theme.
+test("Liquid after a typed tag name adds attributes, even a bare one like hidden", () => {
+  assert.deepEqual(texts([
+    "<product-form{% if show_reseller %} hidden{% endif %}>",
+    "</product-form>",
+    '<div{% if x %} hidden{% endif %} class="a">{{ x }}</div>',
+    "<button{%- if sold_out %} disabled{% endif -%}>{{ label }}</button>",
+    "<h{{ level }}>{{ x }}</h{{ level }}>",
+  ].join("\n")), []);
+  assert.deepEqual(texts('<div{% if x %} hidden{% endif %} title="Free shipping">Sold out</div>'), ["Free shipping", "Sold out"]);
+  assert.deepEqual(texts("<p>Save <{{ n }}% off. Free shipping over now > 50</p>"), ["Save < % off. Free shipping over now > 50"]);
+  assert.deepEqual(texts("<p>Save <{% if a %}big{% endif %} today > now</p>"), ["Save <", "big", "today > now"]);
+});
+
 test("an exception passes only with the marker and a reason", () => {
   assert.deepEqual(texts("{% # hard-coded-ok: brand name, never changes %}\n<span>Devote</span>"), []);
   assert.deepEqual(texts("<span>Devote</span>{% # hard-coded-ok: brand name %}"), []);
