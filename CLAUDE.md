@@ -28,7 +28,8 @@ marketplace in this repo. It is not a brand repo: never run install.sh here.
    (patch for fixes, minor for new rules or guards), not on every commit. Before 21 Oct 2026 the
    version was the commit, and each push left an old copy for Claude Code to delete; on one Mac
    the install record still pointed at a deleted copy and the plugin disappeared without an error.
-   `.githooks/pre-push` warns when kit files changed and the version did not.
+   `.githooks/pre-push` warns when kit files changed and the version did not. Before bumping it,
+   run `node scripts/release-sweep.mjs` and look at every new finding it lists.
 3. A guard only goes in the kit if it works on any theme. One that scans one brand's file names
    belongs in that brand's repo.
 4. Run `node --test tests/*.test.mjs` before every commit, then push. Bumping the version is the release.

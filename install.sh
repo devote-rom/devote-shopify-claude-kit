@@ -81,7 +81,7 @@ for f in "$KIT"/scripts/*.mjs "$KIT"/scripts/*.py "$KIT"/scripts/qa/*.mjs; do
 done > .devote-kit-files
 for f in "$KIT"/tests/*.test.mjs; do
   case "$(basename "$f")" in
-    find-store.test.mjs|install-retired.test.mjs|install-ignores.test.mjs) ;; # test the kit's own new-brand helper and installer, which brand repos do not have
+    find-store.test.mjs|install-retired.test.mjs|install-ignores.test.mjs|release-sweep.test.mjs) ;; # test the kit's own new-brand helper, installer and release sweep, which brand repos do not use
     *) cp "$f" "tests/$(basename "$f")" ;;
   esac
 done
