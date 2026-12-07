@@ -14,6 +14,7 @@ import { devLocales, devThemeVerdict, localeFiles } from "../scripts/dev-locales
 import { pushesEditorFilesDirectly, startsThemeDev } from "../scripts/qa/ship-gate.mjs";
 
 const KIT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const inKit = existsSync(join(KIT, "install.sh")); // this file is also copied into brand repos
 const STORE = "acme.myshopify.com";
 const THEMES = JSON.stringify([
   { id: 1, name: "Live", role: "live" },
@@ -137,7 +138,8 @@ test("dev:locales run directly exits 1 with a message, never a silent pass", () 
   assert.match(r.stdout, /--theme/);
 });
 
-test("dev:locales is wired into package.json for every brand", () => {
+// package.json.example is the kit's; install.sh adds its scripts to the brand's package.json.
+test("dev:locales is wired into package.json for every brand", { skip: !inKit }, () => {
   const scripts = JSON.parse(readFileSync(join(KIT, "package.json.example"), "utf8")).scripts;
   assert.equal(scripts["dev:locales"], "node scripts/dev-locales.mjs");
 });
