@@ -270,6 +270,7 @@ This store's own commands, store and theme ids are in CLAUDE.md. The standard se
 
 ```bash
 shopify theme dev --store <store>     # local preview on :9292
+npm run dev:locales -- --theme <id>   # theme dev never uploads locales/*.json: this sends them to that development theme
 shopify theme check                   # the linter
 shopify theme push --unpublished      # first push of a new preview theme only; after that, npm run deploy
 shopify theme share                   # preview theme plus a shareable link
@@ -1119,14 +1120,20 @@ branch merges into main.
    `theme delete` has none. A pull from live (`theme pull --live` or `-l`) with nothing that
    writes in the same command is allowed when the theme folders have no uncommitted changes.
    Approved work goes live through `npm run release`, not through these.
+   Quotes do not hide a command (`"shopify" theme publish`, `sh -c "..."`, `eval`), but in a
+   command that only runs grep, rg, echo, printf, `git commit`/`log` or `gh pr`/`issue` (piped
+   into head, tail or wc at most) quoted text is data.
 2. **A push carrying merchant files.** Denied until `.shopifyignore` covers them
-   or the push names its files with `--only`. No bypass.
+   or the push names its files with `--only`. No bypass. `shopify theme dev` never uploads
+   locales, so the gate notes it: `npm run dev:locales -- --theme <id>` sends `locales/*.json` (only
+   those) to a theme Shopify says is a development theme.
 3. **A merge with no evidence.** It reads the PR and checks the three rules below.
 4. **A push that is not green.** `npm run qa` first. Bypass `SKIP_QA=1`, and say
    so if you use it. The git pre-push hook takes the same bypass (`SKIP_QA=1 git push`);
    never `--no-verify`. A guard problem the theme already had when it was first pulled
    (the repo's first commit, or the `from` commit in `hard-coded-text-baseline.json`) passes;
-   only problems the build adds fail.
+   only problems the build adds fail. A push in another repo (plain `cd` and git steps, a git step's
+   output through `2>&1 | tail -N` or `| head -N` included) is that repo's to gate.
 5. **An approval.** `npm run approve`, `scripts/approve.mjs`, or writing
    `.release-approval.json`. No bypass: an approval means a person looked.
 6. **Accepting screenshots or faking a pass.** `npm run visual -- --approve`, copying into

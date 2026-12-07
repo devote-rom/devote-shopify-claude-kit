@@ -22,8 +22,9 @@
 //   4. PUSH: git push must pass "npm run qa" first. A gate, not a block: pushing
 //      is Claude's to do, it just has to be green. Bypass: SKIP_QA=1, in front of the
 //      push (SKIP_QA=1 git push) or in the environment. A push in another repo is that repo's
-//      to gate, but only when the command is nothing but plain cd and git steps and the repo
-//      shares neither the project's .git folder nor any of its remotes.
+//      to gate, but only when the command is nothing but plain cd and git steps (a git step's
+//      output may go through 2>&1 and | tail or | head) and the repo shares neither the
+//      project's .git folder nor any of its remotes.
 //
 //   6. CHECKS HOLD: Claude never accepts its own screenshots (npm run visual -- --approve, or
 //      copying into design/visual-baseline/) and never writes .qa-pass.json, the record that
@@ -59,7 +60,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 // "push --unpublished" stay allowed. A pull from the live theme is caught here too,
 // because it writes live's files over the repo's; isLivePullOnly lets it through
 // when the theme folders have nothing uncommitted to lose.
-const CLI = String.raw`(?:^|[;&|\x60(]|\s)(?:npx\s+|pnpm\s+dlx\s+|bunx\s+|yarn\s+)?shopify\s+theme\s+`;
+// A "!" in front is a git alias running a shell command (alias.x=!shopify theme publish).
+const CLI = String.raw`(?:^|[;&|\x60(!]|\s)(?:npx\s+|pnpm\s+dlx\s+|bunx\s+|yarn\s+)?shopify\s+theme\s+`;
 const PUBLISH = new RegExp(CLI + String.raw`(?:publish|delete)\b|--live\b|--allow-live\b`);
 // The short and less obvious spellings, which until 1.10.0 went through: push -l (--live),
 // -a (--allow-live) and -p or --publish (publishes the theme it pushed), dev -a, and pull -l.
@@ -151,7 +153,8 @@ function stepsWithSeparators(command) {
       continue;
     }
     const two = command.slice(i, i + 2);
-    const op = ["&&", "||", "$("].includes(two) ? two : ";&|\n`()".includes(c) ? c : null;
+    const redirect = c === "&" && command[i - 1] === ">"; // 2>&1 duplicates a stream, it does not background
+    const op = ["&&", "||", "$("].includes(two) ? two : ";&|\n`()".includes(c) && !redirect ? c : null;
     if (!op) { text += c; continue; }
     out.push({ sep, text });
     text = "";
@@ -227,6 +230,12 @@ function realDir(path, from) {
 const NOT_PLAIN = /[#|&(){}<>$`*?[\]!]/;
 const PLAIN_SEPARATORS = new Set(["", "&&", ";", "\n"]);
 const PLAIN_GIT = new Set(["push", "status", "log", "diff", "show", "fetch", "add", "commit"]);
+// A git step may end in 2>&1 and pipe into one tail or head with a line count (7 Dec 2026: the usual
+// `git push 2>&1 | tail -8` kept another repo's push gated by the theme's qa). Those only read what
+// git prints. Never after a cd: a cd in a pipeline runs in a subshell and moves nothing.
+const MERGES_STDERR = /(?<!\\)\s2>&1\s*$/;
+const isOutputFilter = ([cmd, ...args]) => (cmd === "tail" || cmd === "head") &&
+  (args.length === 0 || (args.length === 1 && /^-n?\d+$/.test(args[0])) || (args.length === 2 && args[0] === "-n" && /^\d+$/.test(args[1])));
 
 /**
  * A literal folder for cd or git -C. For cd, a bare relative name may be found through CDPATH
@@ -254,21 +263,31 @@ function plainGit(args, dir) {
 function plainPushes(command, cwd, env) {
   if (env.GIT_DIR || env.GIT_WORK_TREE) return null;
   const cmd = command.replace(/(?<!\\)((?:\\\\)*)\\\r?\n/g, "$1 ");
-  if (NOT_PLAIN.test(withoutQuotedText(cmd).replaceAll("&&", ""))) return null;
   let dir = cwd ? realDir(cwd, null) : null;
   const pushes = [];
+  let afterGit = false;
   for (const { sep, text } of stepsWithSeparators(cmd)) {
-    const words = shellWords(text);
-    if (!PLAIN_SEPARATORS.has(sep) || words === null || words.includes(null)) return null;
-    if (words.length === 0) continue;
+    const plain = text.replace(MERGES_STDERR, "");
+    const redirected = plain !== text;
+    const words = NOT_PLAIN.test(withoutQuotedText(plain)) ? null : shellWords(plain);
+    if (words === null || words.includes(null)) return null;
+    if (sep === "|") {
+      if (!afterGit || redirected || !isOutputFilter(words)) return null;
+      afterGit = false;
+      continue;
+    }
+    afterGit = false;
+    if (!PLAIN_SEPARATORS.has(sep)) return null;
+    if (words.length === 0) { if (redirected) return null; continue; }
     const [first, ...rest] = words;
     if (first === "cd" || first === "pushd") {
-      if (rest.length !== 1 || (dir = plainDir(rest[0], dir, true)) === null) return null;
+      if (redirected || rest.length !== 1 || (dir = plainDir(rest[0], dir, true)) === null) return null;
       continue;
     }
     const step = first === "git" ? plainGit(rest, dir) : null;
     if (step === null) return null;
     if (step.push) pushes.push(step);
+    afterGit = true;
   }
   return pushes;
 }
@@ -430,10 +449,60 @@ function stepGoesLive(step, root) {
 
 // A backslash at the end of a line continues the command, so join those first: otherwise a flag on
 // the next line is a step of its own and the short-flag check never sees it with its push.
-const steps = (cmd) => cmd.replace(/(?<!\\)((?:\\\\)*)\\\r?\n/g, "$1 ").split(/&&|\|\||[;&|\n`]|\$\(/);
+const joinContinuations = (cmd) => cmd.replace(/(?<!\\)((?:\\\\)*)\\\r?\n/g, "$1 ");
+const steps = (cmd) => joinContinuations(cmd).split(/&&|\|\||[;&|\n`]|\$\(/);
+
+// Programs that only read the quoted text they are given: a grep pattern, an echo, a commit message,
+// a PR body. rg reads a --pre program, so rg with --pre is not one of them.
+const READS_TEXT_ONLY = /^\s*(?:(?:grep|egrep|fgrep|echo|printf)\s|rg\s(?![^]*--pre\b)|git\s+(?:commit|log)\s|gh\s+(?:pr|issue)\s+(?:create|edit|comment)\s)/;
+const TEXT_FILTER = /^\s*(?:head|tail|wc)(?:\s+-?\w+)*\s*$/;
+// Where this scanner and bash could split quotes differently ($'...' escapes a quote, a # comment
+// ends at the line), or where text could be run ($(...), `...`), nothing counts as data.
+const QUOTES_UNSURE = /\$'|#|\$\(|`/;
+
+/**
+ * The command with every quoted string emptied, when the whole command is nothing but programs that
+ * only read text (READS_TEXT_ONLY), joined by &&, ;, || or newlines, each piping only into head, tail
+ * or wc, with no redirect but 2>&1 and no brace, subshell or comment. Then no quoted text can reach
+ * anything that runs it. null for any other command.
+ */
+function readsTextOnly(cmd) {
+  if (QUOTES_UNSURE.test(cmd)) return null;
+  let out = "";
+  for (const { sep, text } of stepsWithSeparators(cmd)) {
+    const body = text.replace(MERGES_STDERR, "");
+    const bare = withoutQuotedText(body);
+    if (/[<>{}]/.test(bare)) return null;
+    if (sep === "|") {
+      if (body !== text || !TEXT_FILTER.test(body)) return null;
+    } else if (!["", "&&", "||", ";", "\n"].includes(sep) || (bare.trim() && !READS_TEXT_ONLY.test(body))) {
+      return null;
+    }
+    out += sep + bare;
+  }
+  return out;
+}
+
+/**
+ * The command as rule 1 reads it: as bash runs it. Quote marks and backslashes are dropped, because
+ * "shopify" theme publish and shopify theme push '-l' run all the same. A command that only searches
+ * or prints text has its quoted text dropped whole, so a grep for the live pull is not a pull
+ * (2 Dec 2026: one was refused as a publish).
+ */
+export function rule1Text(command) {
+  const cmd = joinContinuations(executablePart(command));
+  return (readsTextOnly(cmd) ?? cmd).replace(/["'\\]/g, "");
+}
+
+// theme dev never uploads locales/*.json (.shopifyignore lists them), so every key a build adds shows
+// "Translation missing" on the dev theme (1 Dec 2026). Not a deny: the gate says how to send them.
+const THEME_DEV = new RegExp(CLI + String.raw`dev\b`);
+export const startsThemeDev = (command) => steps(rule1Text(command)).some((s) => THEME_DEV.test(s));
+export const THEME_DEV_NOTE = "shopify theme dev does not sync locales/*.json, so new text keys show \"Translation missing\" " +
+  "on the dev theme: send them with npm run dev:locales -- --theme <dev theme id>.";
 
 export function isPublish(command, { root = ROOT } = {}) {
-  return steps(executablePart(command)).some((s) => stepGoesLive(s, root));
+  return steps(rule1Text(command)).some((s) => stepGoesLive(s, root));
 }
 
 /**
@@ -442,7 +511,7 @@ export function isPublish(command, { root = ROOT } = {}) {
  * Claude may run it (Rom, 25 Nov 2026: Claude kept stopping for a person to run the pull).
  */
 export function isLivePullOnly(command, { root = ROOT } = {}) {
-  const live = steps(executablePart(command)).filter((s) => stepGoesLive(s, root));
+  const live = steps(rule1Text(command)).filter((s) => stepGoesLive(s, root));
   return live.length > 0 && live.every((s) => THEME_PULL.test(s) && !OTHER_THEME_WRITE.test(s) && !/--allow-live\b|--publish\b/.test(s));
 }
 
@@ -461,7 +530,7 @@ export function themeFoldersDirty({ root = ROOT, status } = {}) {
   }
 }
 
-const THEME_DELETE = /(?:^|[;&|`(]|\s)(?:npx\s+|pnpm\s+dlx\s+|bunx\s+|yarn\s+)?shopify\s+theme\s+delete\b/;
+const THEME_DELETE = new RegExp(CLI + String.raw`delete\b`);
 
 /**
  * Whether a publish or live push may go ahead: only on a development store, as Shopify reports
@@ -471,7 +540,7 @@ const THEME_DELETE = /(?:^|[;&|`(]|\s)(?:npx\s+|pnpm\s+dlx\s+|bunx\s+|yarn\s+)?s
  * @returns {{ allow: boolean, reason: string }}
  */
 export function publishVerdict(command, { check = checkStore, root = ROOT } = {}) {
-  const cmd = executablePart(command);
+  const cmd = rule1Text(command);
   if (THEME_DELETE.test(cmd)) return { allow: false, reason: "it deletes a theme, which is never allowed, development store or not" };
   const live = steps(cmd).filter((step) => stepGoesLive(step, root));
   const stores = new Set();
@@ -862,7 +931,13 @@ function main() {
   }
 
   // Rule 4: pushes must be green
-  if (!isGitPush(command)) allow();
+  if (!isGitPush(command)) {
+    if (startsThemeDev(command)) {
+      process.stdout.write(JSON.stringify({ systemMessage: THEME_DEV_NOTE }));
+      process.exit(0);
+    }
+    allow();
+  }
   if (pushesOutsideRoot(command, { cwd })) {
     process.stdout.write(JSON.stringify({
       systemMessage: "Push runs outside this project, so this project's npm run qa does not apply to it.",
