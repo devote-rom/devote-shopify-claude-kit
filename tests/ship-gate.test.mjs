@@ -260,8 +260,44 @@ test("rule 4: only plain cd and git steps can earn the other-repo exemption", ()
     `cd "${O}" && git -c core.worktree="${R}" push`,
     `cd "${O}" && git config remote.origin.url x && git push`,
     `cd "${O}" && SKIP_QA=1 git push`,
-    `cd "${O}" && git push 2>&1 | tail -5`,
   ]) assert.equal(outside(cmd, { root, cwd: root }), false, cmd);
+});
+
+test("rule 4: a git step's output may go through 2>&1 and | tail or | head, nothing else", () => {
+  // 7 Dec 2026: `cd "/d/.../worker" && git push origin master feat/x 2>&1 | tail -8 && git status -sb
+  // | head -1` from a theme session was denied with the theme's qa failures. The pipe and the
+  // redirect, not the /d/ path, kept it out of the other-repo exemption.
+  const { root, other } = twoRepos();
+  const O = fwd(other);
+  const R = fwd(root);
+  const o = { root, cwd: root };
+  for (const cmd of [
+    `cd "${O}" && git push origin master feat/image-fill 2>&1 | tail -8 && git status -sb | head -1`,
+    `cd "${O}" && git push 2>&1 | tail -5`,
+    `cd "${O}" && git push 2>&1`,
+    `cd "${O}" && git push | head -n 3`,
+    `cd "${O}"; git push origin x 2>&1 | tail -n5`,
+    `git -C "${O}" push origin x 2>&1 | tail -8`,
+  ]) assert.equal(outside(cmd, o), true, cmd);
+  for (const cmd of [
+    `cd "${O}" 2>&1 | tail -1 && git push`,
+    `cd "${O}" | tail -1 && git push`,
+    `cd "${O}" && git push 2>&1 | tail -5 | sh`,
+    `cd "${O}" && git push 2>&1 | sh`,
+    `cd "${O}" && git push | tee out.txt`,
+    `cd "${O}" && git push > out.txt`,
+    `cd "${O}" && git push 2>&1 > out.txt`,
+    `cd "${O}" && git push 2>&1 | tail -n $N`,
+    `cd "${O}" && git push 2>&1 | tail -f`,
+    `cd "${O}" && git push |& tail -5`,
+    `cd "${O}" && git push 3>&1 | tail -5`,
+    `cd "${O}" && git push 2>&1 | tail -5 || git push`,
+    `cd "${O}" && git push 2>&1 | tail -5 & git push`,
+    `cd "${O}" && git status | cd "${R}" && git push`,
+    `cd "${O}" && git push 2>&1 | tail -5 && cd "${R}" && git push 2>&1 | tail -5`,
+    "git push 2>&1 | tail -8",
+    "cd sub/dir && git push 2>&1 | tail -8",
+  ]) assert.equal(outside(cmd, o), false, cmd);
 });
 
 test("rule 4: environment set by an earlier step cannot move the push", () => {
@@ -407,6 +443,22 @@ test("rule 4: a Git Bash drive path (/c/...) is read as that drive", { skip: pro
   assert.equal(outside(`cd "${bash}" && git push`, { root, cwd: root }), true, bash);
 });
 
+test("rule 4: every Windows spelling of another repo's folder counts, with the usual output filter", { skip: process.platform !== "win32" }, () => {
+  const { root, other } = twoRepos();
+  const forms = (p) => [fwd(p).replace(/^([A-Za-z]):/, (_, d) => `/${d.toLowerCase()}`), fwd(p), p.replace(/\//g, "\\")];
+  const tail = " origin x 2>&1 | tail -8 && git status -sb | head -1";
+  const o = { root, cwd: root };
+  for (const dir of forms(other)) {
+    assert.equal(outside(`cd "${dir}" && git push${tail}`, o), true, `cd ${dir}`);
+    assert.equal(outside(`git -C "${dir}" push${tail}`, o), true, `git -C ${dir}`);
+    assert.equal(outside(`git push${tail}`, { root, cwd: dir }), true, `session in ${dir}`);
+  }
+  for (const dir of [...forms(root), ...forms(join(root, "sub", "dir"))]) {
+    assert.equal(outside(`cd "${dir}" && git push${tail}`, o), false, `cd ${dir}`);
+    assert.equal(outside(`git -C "${dir}" push${tail}`, o), false, `git -C ${dir}`);
+  }
+});
+
 test("rule 4 hook: a push in another repo goes through without running this project's qa", () => {
   const { other } = twoRepos();
   const gate = fileURLToPath(new URL("../scripts/qa/ship-gate.mjs", import.meta.url));
@@ -415,6 +467,11 @@ test("rule 4 hook: a push in another repo goes through without running this proj
   assert.equal(r.status, 0, r.stderr);
   assert.doesNotMatch(r.stdout, /"deny"/);
   assert.match(r.stdout, /outside this project/);
+  const piped = { ...payload, tool_input: { command: `cd "${fwd(other)}" && git push origin master feat/x 2>&1 | tail -8 && git status -sb | head -1` } };
+  const p = spawnSync(process.execPath, [gate], { input: JSON.stringify(piped), env: GIT_ENV, encoding: "utf8" });
+  assert.equal(p.status, 0, p.stderr);
+  assert.doesNotMatch(p.stdout, /"deny"/);
+  assert.match(p.stdout, /outside this project/);
 });
 
 test("rule 4: a GIT_DIR or GIT_WORK_TREE in the gate's environment keeps every push gated", () => {
@@ -528,6 +585,105 @@ test("rule 1: quoting the command in a heredoc is not invoking it", () => {
 test("rule 1: a heredoc fed to a shell really does execute, so it stays checked", () => {
   const cmd = ["bash <<'EOF'", "shopify theme publish", "EOF"].join("\n");
   assert.equal(isPublish(cmd), true);
+});
+
+test("rule 1: a live command inside text grep, echo, a commit message or a PR body reads is data", () => {
+  // 2 Dec 2026: a grep of DEVOTE-KIT.md for the live pull was refused as a publish.
+  for (const cmd of [
+    'grep -n "shopify theme pull --live" DEVOTE-KIT.md',
+    "grep -rn 'shopify theme publish' DEVOTE-KIT.md scripts | head -5",
+    'grep -c "theme push --live" DEVOTE-KIT.md && echo done',
+    'grep -rn "shopify theme pull --live" . 2>&1 | head -20',
+    'rg -n "shopify theme push -l" scripts',
+    'echo "never run shopify theme publish"',
+    "printf '%s\\n' 'shopify theme push --allow-live'",
+    'git commit -m "docs: shopify theme pull --live is the Live Sync"',
+    'git log --oneline --grep "theme publish"',
+    'gh pr create --title "Gate" --body "a grep for shopify theme pull --live is not a pull"',
+  ]) {
+    assert.equal(isPublish(cmd), false, cmd);
+    assert.equal(isLivePullOnly(cmd), false, cmd);
+  }
+});
+
+test("rule 1: quoting bash still runs keeps a publish or a live push gated", () => {
+  for (const cmd of [
+    'sh -c "shopify theme publish --theme 1"',
+    "bash -c 'shopify theme push --live'",
+    "bash -c 'cd x;shopify theme publish'",
+    'zsh -c "shopify theme push -l"',
+    'eval "shopify theme publish"',
+    '"shopify" theme publish',
+    "shopify theme 'publish'",
+    'shopify theme push "--live"',
+    "shopify theme push '-l'",
+    'shopify theme push --only "a b.liquid" -l',
+    "s\\hopify theme publish",
+    'grep "$(shopify theme publish)" notes.md',
+    'grep "`shopify theme publish`" notes.md',
+    'grep -n "x" f; shopify theme publish',
+    'grep "a" f && "shopify" theme push --live',
+    'echo "shopify theme publish" | sh',
+    "echo 'shopify theme push --live' | bash -s",
+    'echo "shopify theme publish" | /bin/sh',
+    'echo "shopify theme publish" > x.sh; . ./x.sh',
+    "echo $'\\'' ; shopify theme publish ; echo $'\\''",
+    "echo $'\\'' ; shopify theme push --live ; echo $'\\''",
+    "echo x # '\nshopify theme publish\necho '",
+    'grep a f # "\nshopify theme publish\necho "',
+    "git commit -m wip # '\nshopify theme push --live\n# '",
+    'echo "shopify theme publish" > /tmp/p && chmod +x /tmp/p && /tmp/p',
+    'echo "shopify theme publish" | tee x.sh; ./x.sh',
+    'echo "shopify theme publish" | while read l; do $l; done',
+    'echo "shopify theme publish" | py',
+    'echo "shopify theme publish" | lua -',
+    "echo \"shopify theme publish\" | awk 'BEGIN{while((getline l)>0) system(l)}'",
+    "echo 'shopify theme publish' > r.sh && make -f r.sh",
+    'echo "shopify theme publish" | head -1 | ash',
+    '{ true; echo "shopify theme publish"; } | ash',
+    'if true; then echo "shopify theme publish"; fi | ash',
+    'shopt -s expand_aliases; alias grep=ash; grep "shopify theme publish"',
+    'echo "shopify theme publish" | $SHELL',
+    '$(echo "shopify theme publish")',
+    'x=1; `echo "shopify theme publish"`',
+    'printf "shopify theme publish" | xargs -0 sh -c',
+    'git -c alias.p="!shopify theme publish" p',
+    "git -c alias.p='!shopify theme publish' p",
+    "node -e \"require('child_process').execSync('shopify theme publish')\"",
+    'sudo sh -c "shopify theme publish"',
+    'rg --pre "shopify theme publish" x .',
+  ]) {
+    assert.equal(isPublish(cmd), true, cmd);
+    assert.equal(isLivePullOnly(cmd), false, cmd);
+  }
+});
+
+test("rule 1: the live pull rules read quoted words the way bash runs them", () => {
+  for (const cmd of [
+    'shopify theme pull --store "acme" --live',
+    'shopify theme pull "--live"',
+  ]) assert.equal(isLivePullOnly(cmd), true, cmd);
+  for (const cmd of [
+    'shopify theme pull --live && "shopify" theme push --live',
+    'shopify theme pull --live; sh -c "shopify theme publish"',
+    "shopify theme pull --live '--allow-live'",
+    "shopify theme pull --live; echo $'\\'' ; shopify theme push --live ; echo $'\\''",
+    // Text only counts as data when the whole command only reads text.
+    'grep -n "shopify theme publish" DEVOTE-KIT.md && shopify theme pull --live',
+  ]) assert.equal(isLivePullOnly(cmd), false, cmd);
+});
+
+test("rule 1 hook: a grep for the live pull goes through, a quoted publish run by a shell does not", () => {
+  const gate = fileURLToPath(new URL("../scripts/qa/ship-gate.mjs", import.meta.url));
+  const hook = (command) => spawnSync(process.execPath, [gate], { input: JSON.stringify({ tool_input: { command } }), env: GIT_ENV, encoding: "utf8" });
+  const grep = hook('grep -n "shopify theme pull --live" DEVOTE-KIT.md');
+  assert.equal(grep.status, 0, grep.stderr);
+  assert.doesNotMatch(grep.stdout, /"deny"/);
+  for (const cmd of ['sh -c "shopify theme publish --theme 1"', '"shopify" theme push --live']) {
+    const r = hook(cmd);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /"deny"/, cmd);
+  }
 });
 
 test("rule 2: a bare theme push would carry the merchant's files", () => {
