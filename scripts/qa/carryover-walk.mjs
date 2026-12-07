@@ -33,7 +33,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { onPasswordPage } from "./preview-session.mjs";
+import { landedElsewhere } from "./preview-session.mjs";
 import { execCli, flag, isMain, slashes } from "../platform.mjs";
 import { executeData, themeList } from "../shopify-json.mjs";
 import { CATALOGUE_THROTTLED_MESSAGE, pacedFetch, THROTTLED_MESSAGE } from "./pace.mjs";
@@ -390,8 +390,9 @@ async function get(url, cookie = "") {
     .catch((e) => { lastMiss = e.throttled ? (e.catalogue ? CATALOGUE_THROTTLED_MESSAGE : THROTTLED_MESSAGE) : `the request failed (${e.cause?.code || e.message})`; return null; });
   if (!r) return null;
   if (!r.ok) { lastMiss = `the store answered HTTP ${r.status}`; return null; }
-  // Landed on the storefront password page: not the page that was asked for, so not checked.
-  if (onPasswordPage(r.url)) { lastMiss = "the store showed its password page (check .storefront-password)"; return null; }
+  // Landed on the storefront password or login page: not the page that was asked for, so not checked.
+  const elsewhere = landedElsewhere(url, r.url);
+  if (elsewhere) { lastMiss = elsewhere; return null; }
   return r.text();
 }
 // Shopify answers ?preview_theme_id with a redirect that sets a cookie, then serves the live theme

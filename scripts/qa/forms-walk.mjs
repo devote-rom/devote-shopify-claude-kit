@@ -20,7 +20,7 @@
 // destination declares it with data-replaces-form="<signature>" (for example
 // data-replaces-form="klaviyo:AbC123"), and only after it was checked to land in the same list
 // or inbox. See "Forms keep their destination" in DEVOTE-KIT.md.
-import { cookieHeader, mergeCookies } from "./preview-session.mjs";
+import { cookieHeader, landedElsewhere, mergeCookies } from "./preview-session.mjs";
 import { isMain } from "../platform.mjs";
 import { pacedFetch } from "./pace.mjs";
 import { pathList } from "./page-list.mjs";
@@ -107,7 +107,7 @@ async function get(url, cookie = "", tries = 4) {
   for (let i = 0; i < tries; i++) {
     const r = await pacedFetch(url, { redirect: "follow", headers: { "user-agent": "Mozilla/5.0 (Devote forms walk)", ...(cookie ? { cookie } : {}) } }).catch(() => null);
     if (r && r.status === 429) { await sleep(2000 * (i + 1)); continue; }
-    if (!r || !r.ok) return null;
+    if (!r || !r.ok || landedElsewhere(url, r.url)) return null;
     return r.text();
   }
   return null;
