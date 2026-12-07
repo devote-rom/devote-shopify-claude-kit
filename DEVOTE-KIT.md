@@ -162,7 +162,10 @@ from live in the repo or on the preview (the editor's colours, fonts and section
 page), a change that reaches more
 than four kinds of template (product, collection, page and so on), or a file it cannot find a page
 for. That includes an asset only named by a built-up name (`'icon-' | append: name`): nothing says
-where it shows. `--scoped` refuses `--with-json`, as the fast lane does.
+where it shows. So does a template on live or the preview that the repo lacks (run a Live Sync), and
+any `render`, `include`, `section` or `content_for 'block'` that takes its name from a variable.
+`--scoped` refuses `--with-json`, as the fast lane does, and stops when a changed template is not on
+the preview as the repo has it: deploy it with a full `npm run deploy -- --with-json --json <file>`.
 
 An asset data file (`.json`, `.csv`, `.txt` and the like; a `.json.liquid` is code) is followed like
 any other asset: named in the layout or a shared piece, it takes the full run; named in a section on

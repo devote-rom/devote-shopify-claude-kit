@@ -64,7 +64,7 @@ function themeFiles(root) {
 /** Who renders what: parentsOf(file) lists the files that render, place or load it. */
 export function themeGraph(root) {
   const files = themeFiles(root);
-  const parents = new Map();
+  const parents = new Map(), dynamic = {};
   const link = (child, parent) => { if (child in files && child !== parent) (parents.get(child) || parents.set(child, new Set()).get(child)).add(parent); };
   for (const [f, text] of Object.entries(files)) {
     if (text == null || f.startsWith("assets/")) continue;
@@ -72,6 +72,8 @@ export function themeGraph(root) {
       for (const m of text.matchAll(/"type"\s*:\s*"([^"]+)"/g)) { link(`sections/${m[1]}.liquid`, f); link(`blocks/${m[1]}.liquid`, f); }
       continue;
     }
+    for (const m of text.matchAll(/(?:\{%-?|^)\s*(render|include|section)\s+(?!['"])[A-Za-z_]/gm)) dynamic[m[1] === "section" ? "sections" : "snippets"] ??= `{% ${m[1]} <variable> %} in ${f}`;
+    if (/\bcontent_for\s+['"]block['"][^%]*?\btype\s*:\s*(?!['"])[A-Za-z_]/.test(text)) dynamic.blocks ??= `{% content_for 'block', type: <variable> %} in ${f}`;
     for (const m of text.matchAll(/\b(?:render|include)\s+['"]([^'"]+)['"]/g)) link(`snippets/${m[1]}.liquid`, f);
     for (const m of text.matchAll(/\bsection\s+['"]([^'"]+)['"]/g)) link(`sections/${m[1]}.liquid`, f);
     for (const m of text.matchAll(/\bsections\s+['"]([^'"]+)['"]/g)) link(`sections/${m[1]}.json`, f);
@@ -93,6 +95,7 @@ export function themeGraph(root) {
   const cache = new Map();
   return {
     has: (f) => f in files,
+    dynamic: (f) => dynamic[f.split("/")[0]] || null,
     templates: Object.keys(files).filter((f) => f.startsWith("templates/")).map(templateName),
     text: (f) => files[f] ?? null,
     parentsOf(f) {
@@ -119,6 +122,8 @@ function reach(graph, start) {
     if (/^sections\/[^/]+\.json$/.test(n)) return { shared: `${via}, a section group that layout puts on every page` };
     if (/^(sections|snippets|blocks)\//.test(n) && SHARED.test(n.split("/").pop().replace(/\..*$/, ""))) return { shared: `${n === start ? `${start} is` : `${via},`} ${SHARED_WHAT}` };
     if (n.startsWith("templates/")) { templates.add(templateName(n)); continue; }
+    const dyn = graph.dynamic?.(n);
+    if (dyn) return { shared: `${n === start ? start : `${via}, which`} may be drawn by ${dyn}, a name held in a variable, so the pages that show it are not known` };
     for (const p of graph.parentsOf(n)) if (!seen.has(p)) { seen.add(p); queue.push(p); }
   }
   return { templates: [...templates] };
@@ -247,6 +252,13 @@ export function mappingProof(mapped, cat, store = "<store>.myshopify.com") {
   return null;
 }
 
+/** Template files in any of dirs (live, the preview) that root lacks: the map is drawn from root alone. */
+export function templatesOnlyIn(root, dirs) {
+  const listed = (dir) => DIRS.filter((d) => d.startsWith("templates")).flatMap((d) => (existsSync(join(dir, d)) ? readdirSync(join(dir, d)).filter((f) => statSync(join(dir, d, f)).isFile()).map((f) => `${d}/${f}`) : []));
+  const have = new Set(listed(root));
+  return [...new Set(dirs.flatMap(listed))].filter((f) => !have.has(f)).sort();
+}
+
 /** Editor-owned files (template, settings, section group JSON) whose copy in any of dirs differs from live's. */
 export function editorDiffers(liveDir, dirs, files) {
   const same = (a, b) => readFileSync(a).equals(readFileSync(b));
@@ -255,11 +267,13 @@ export function editorDiffers(liveDir, dirs, files) {
 
 /**
  * The scoped plan for the changes against live (the shape small-change.mjs reads). editorDiff: the
- * editor-owned files that differ from live (editorDiffers).
+ * editor-owned files that differ from live (editorDiffers). elsewhere: templates live or the preview has and the repo
+ * lacks (templatesOnlyIn).
  * @returns {{ full: true, why: string } | { full: false, templates: string[], pages: { all: string[], seo: string[], one: string[] }, dataOnly: string[], walks: { journeys: boolean, forms: boolean, speed: boolean } }}
  */
-export function scopeChange({ root, changes, editorDiff = [], graph = themeGraph(root), lists = readPageLists(root) }) {
+export function scopeChange({ root, changes, editorDiff = [], elsewhere = [], graph = themeGraph(root), lists = readPageLists(root) }) {
   const full = (why) => ({ full: true, why });
+  if (elsewhere.length) return full(`${elsewhere[0]} is on live or the preview but not in the repo${elsewhere.length > 1 ? ` (and ${elsewhere.length - 1} more)` : ""}, so the pages each template draws are not known: run a Live Sync`);
   if (editorDiff.length) return full(`${editorDiff[0]} differs from live${editorDiff.length > 1 ? ` (and ${editorDiff.length - 1} more editor file(s))` : ""}: template and settings JSON can change any page`);
   if (!changes.length) return full("nothing differs from live, so there is nothing to scope");
   const from = new Map(), dataOnly = [], text = [];

@@ -48,7 +48,7 @@ import { servesShopify, unlock as unlockStorefront, walkTarget } from "./qa/prev
 import { codeHash, reviewStatus } from "./review-stamp.mjs";
 import { CODE_GLOBS, classify, codeFilesIn, hashFile } from "./theme-sync.mjs";
 import { lineChanges, smallNotRun, smallVerdict } from "./small-change.mjs";
-import { dataErrors, editorDiffers, mappingProof, metaobjectTemplatesIn, scopeChange, scopedNotes, scopedNotRun, scopedWalks } from "./scoped-change.mjs";
+import { dataErrors, editorDiffers, mappingProof, metaobjectTemplatesIn, scopeChange, scopedNotes, scopedNotRun, scopedWalks, templatesOnlyIn } from "./scoped-change.mjs";
 import { readCatalogue } from "./qa/catalogue.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -289,6 +289,12 @@ if (SCOPED) {
   const { changes, liveDir } = changesAgainstLive("scoped");
   const bad = dataErrors(ROOT, changes);
   if (bad.length) { console.log(`Not deploying: these data files do not parse, and the script that fetches them would fail:\n  ${bad.join("\n  ")}`); process.exit(1); }
+  const unpushed = changes.map((c) => c.path).filter((f) => /^(templates\/.+|sections\/[^/]+)\.json$/.test(f) && (!existsSync(join(remote, f)) || hash(join(remote, f)) !== hash(join(ROOT, f))));
+  if (unpushed.length) {
+    for (const f of unpushed) console.log(`Not deploying: ${f} ${existsSync(join(remote, f)) ? "on the preview is not the repo's copy" : "is not on the preview"}, and --scoped never pushes template JSON, so the walks would not test it.`);
+    console.log(`Deploy it with a full run: npm run deploy -- --with-json --json ${unpushed.join(",")}`);
+    process.exit(1);
+  }
   // Template, settings and section group JSON live already has, in the repo or on the preview: the
   // editor's work, which can change any page, so it never rides along on a few pages' walks.
   // Metaobject templates are editor-owned too, but outside list() (which also decides what --with-json
@@ -298,7 +304,7 @@ if (SCOPED) {
   try { run(["theme", "pull", "--store", STORE, "--theme", THEME, "--path", previewMeta, "--only", METAOBJECT_GLOB]); }
   catch (e) { metaMiss = String(e.message).split("\n")[0]; }
   const editorFiles = [...list(ROOT), ...remoteFiles, ...[ROOT, previewMeta, liveDir].flatMap(metaobjectTemplatesIn)].filter((f) => !f.startsWith("locales/"));
-  let plan = scopeChange({ root: ROOT, changes, editorDiff: editorDiffers(liveDir, [ROOT, remote, previewMeta], editorFiles) });
+  let plan = scopeChange({ root: ROOT, changes, editorDiff: editorDiffers(liveDir, [ROOT, remote, previewMeta], editorFiles), elsewhere: templatesOnlyIn(ROOT, [liveDir, remote, codeRemoteDir, previewMeta]) });
   if (!plan.full && metaMiss) plan = { full: true, why: `the preview's metaobject templates could not be pulled to compare with live (${metaMiss})` };
   // A page named in design/template-pages.json counts only once the Admin API says it uses that template.
   if (!plan.full && plan.mapped.length) {

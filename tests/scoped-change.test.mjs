@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { MAX_TEMPLATE_KINDS, dataErrors, editorDiffers, mappingProof, metaobjectTemplatesIn, scopeChange, scopedNotes, scopedNotRun, scopedWalks, templateOfPath } from "../scripts/scoped-change.mjs";
+import { MAX_TEMPLATE_KINDS, dataErrors, editorDiffers, mappingProof, metaobjectTemplatesIn, scopeChange, scopedNotes, scopedNotRun, scopedWalks, templateOfPath, templatesOnlyIn } from "../scripts/scoped-change.mjs";
 import { qaPassVerdict } from "../scripts/qa-pass.mjs";
 
 const KIT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -257,6 +257,43 @@ test("metaobject templates are read for the editor-file comparison", () => {
     writeFileSync(join(root, "templates", "metaobject", "notes.txt"), "");
     assert.deepEqual(metaobjectTemplatesIn(root), ["templates/metaobject/book.json"]);
   });
+});
+
+test("a template on live or the preview that the repo lacks takes the full run", () => {
+  withTheme((root) => {
+    const other = mkdtempSync(join(tmpdir(), "scoped-live-"));
+    try {
+      for (const f of ["templates/product.gift.json", "templates/index.json", "templates/metaobject/book.json", "templates/customers/login.liquid"]) {
+        mkdirSync(dirname(join(other, f)), { recursive: true });
+        writeFileSync(join(other, f), "{}");
+      }
+      const missing = templatesOnlyIn(root, [other]);
+      assert.deepEqual(missing, ["templates/customers/login.liquid", "templates/metaobject/book.json", "templates/product.gift.json"]);
+      const p = scopeChange({ root, changes: [edit("sections/specs.liquid", ["<p></p>"])], elsewhere: missing });
+      assert.equal(p.full, true);
+      assert.match(p.why, /^templates\/customers\/login\.liquid is on live or the preview but not in the repo \(and 2 more\)/);
+      assert.equal(scopeChange({ root, changes: [edit("sections/specs.liquid", ["<p></p>"])], elsewhere: [] }).full, false);
+    } finally { rmSync(other, { recursive: true, force: true }); }
+  });
+});
+
+test("a file a render, section or content_for could reach through a variable name takes the full run", () => {
+  const cases = [
+    ["sections/main-blog.liquid", "{% render block_snippet %}", "snippets/badge.liquid", /^snippets\/badge\.liquid may be drawn by \{% render <variable> %\} in sections\/main-blog\.liquid/],
+    ["sections/main-blog.liquid", "{%- include name, x: 1 -%}", "snippets/badge.liquid", /\{% include <variable> %\}/],
+    ["sections/main-blog.liquid", "{% liquid\n  assign s = 'badge'\n  render s\n%}", "snippets/badge.liquid", /\{% render <variable> %\}/],
+    ["sections/main-blog.liquid", "{% content_for 'block', id: 'x', type: block.type %}", "blocks/quote.liquid", /\{% content_for 'block', type: <variable> %\}/],
+    ["templates/page.liquid", "{% section page_section %}", "snippets/badge.liquid", /^snippets\/badge\.liquid reaches sections\/hero\.liquid, which may be drawn by \{% section <variable> %\} in templates\/page\.liquid/],
+  ];
+  for (const [where, tag, changed, why] of cases) {
+    const p = plan([edit(changed, ["x"])], { [where]: tag });
+    assert.equal(p.full, true, `${tag} / ${changed}`);
+    assert.match(p.why, why, `${tag} / ${changed}`);
+  }
+  const section = plan([edit("sections/specs.liquid", ["<p></p>"])], { "sections/main-blog.liquid": "{% render block_snippet %}" });
+  assert.equal(section.full, false, "a variable render reaches snippets, not sections");
+  const prose = plan([edit("snippets/badge.liquid", ["x"])], { "sections/main-blog.liquid": "<p>We render things for {{ shop.name }}</p>{% render 'shared-strip' %}" });
+  assert.equal(prose.full, false, prose.why);
 });
 
 test("any editor-owned file that differs from live takes the full run", () => {
