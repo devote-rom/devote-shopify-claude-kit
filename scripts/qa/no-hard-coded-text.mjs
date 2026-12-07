@@ -78,6 +78,14 @@ export function isAllowed(text) {
 }
 
 const lineAt = (src, i) => src.slice(0, i).split("\n").length;
+// A tag's name with Liquid in it: "<", "</" or "<h", then name characters and Liquid, ending where
+// a name ends (a space, "/" or ">"). "<{{ n }}% off" is prose.
+const TAG_NAME_RUN = /<\/?(?:[\w:-]|{%[^%]*%}|{{[^}]*}})+(?=[\s/>]|$)/g;
+// After a name that starts with Liquid, what is not blank is attributes only if it sets one:
+// "<{{ n }} off now > 50" is prose, "<{{ tag }} class="a">" and "<{{ tag }} {{ attrs }}>" are tags.
+// A typed name ("<product-form{% if x %} hidden{% endif %}>", "<h{{ level }}>") is a tag as before.
+const notAttributes = (attrs) => /[^\s\u0001\u0002]/.test(attrs) && !attrs.includes("=");
+const FILL = "\u0002"; // stands where Liquid built a tag's name, until step 3 knows it was a tag
 
 // Check one Liquid statement (the inside of {{ }} as "echo ...", or one line of a tag).
 function liquidLiterals(stmt, at, push) {
@@ -115,7 +123,12 @@ export function findHardCoded(src) {
   );
 
   // 2. Liquid: check its string literals, then take it out. {{ }} leaves spaces (it sits inside a
-  //    sentence), {% %} leaves a separator (it starts or ends one).
+  //    sentence), {% %} leaves a separator (it starts or ends one). Liquid that builds a tag's name
+  //    (<{% if h1 %}h1{% else %}h2{% endif %} class="...">, <{{ heading_tag }}>) leaves letters, so
+  //    step 3 still reads a tag there and its attributes are never taken for text.
+  const inName = new Set();
+  for (const run of s.matchAll(TAG_NAME_RUN)) for (const l of run[0].matchAll(/{%[^%]*%}|{{[^}]*}}/g)) inName.add(run.index + l.index);
+  const named = [];
   s = s.replace(/{{-?([\s\S]*?)-?}}|{%-?([\s\S]*?)-?%}/g, (whole, out, tag, i) => {
     const bodyAt = i + whole.indexOf(out ?? tag);
     if (out !== undefined) liquidLiterals(`echo ${out}`, bodyAt - 5, push);
@@ -126,11 +139,15 @@ export function findHardCoded(src) {
         off += line.length + 1;
       }
     } else liquidLiterals(tag, bodyAt, push);
-    return out !== undefined ? blank(whole) : cut(whole);
+    const gone = out !== undefined ? blank(whole) : cut(whole);
+    if (!inName.has(i)) return gone;
+    named.push({ i, gone });
+    return whole.replace(/[^\n]/g, FILL);
   });
 
   // 3. Markup: check text attributes, then take the tags out.
-  s = s.replace(/<\/?([a-zA-Z][\w:-]*)((?:[^<>"']|"[^"]*"|'[^']*')*)\/?>|<![^>]*>/g, (whole, name, attrs, i) => {
+  s = s.replace(/<\/?([a-zA-Z\u0002][\w:\u0002-]*)((?:[^<>"']|"[^"]*"|'[^']*')*)\/?>|<![^>]*>/g, (whole, name, attrs, i) => {
+    if (name?.startsWith(FILL) && notAttributes(attrs)) return whole;
     if (attrs) {
       const submit = /^input$/i.test(name) && /\btype\s*=\s*["']?(submit|button|reset)\b/i.test(attrs);
       for (const a of attrs.matchAll(/([\w:@.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)) {
@@ -143,6 +160,15 @@ export function findHardCoded(src) {
     }
     return cut(whole);
   });
+  // Liquid after a "<" that turned out not to start a tag ("Only <{{ n }} left") goes back to what
+  // step 2 leaves for any other Liquid, so the text reads as it always did.
+  let kept = "", at = 0;
+  for (const n of named) {
+    if (s[n.i] !== FILL) continue;
+    kept += s.slice(at, n.i) + n.gone;
+    at = n.i + n.gone.length;
+  }
+  s = kept + s.slice(at);
 
   // 4. What is left is text a shopper reads.
   for (const t of s.matchAll(/[^\u0001]+/g)) {

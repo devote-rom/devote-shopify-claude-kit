@@ -62,6 +62,70 @@ test("passes settings, translations, schema, code and punctuation", () => {
   assert.deepEqual(findHardCoded(src), []);
 });
 
+// A theme that switches a heading between h1 and h2 builds the tag name in Liquid. Read as text, its
+// attributes failed as `text "class="section__block ..." >"` on a section with no typed-in copy.
+test("a tag whose name is built in Liquid is a tag, and typed-in text inside it still fails", () => {
+  const clean = [
+    '<{% if block.settings.heading_h1 %}h1{% else %}h2{% endif %} class="section__block section__block--heading md-down:px-gutter {{ block.settings.heading_size }}" {{ block.shopify_attributes }}>',
+    '  <span class="contained-heading inline-block">{{- collection.title | escape -}}</span>',
+    "</{% if block.settings.heading_h1 %}h1{% else %}h2{% endif %}>",
+    '<{%- if link == blank -%}button{%- else -%}a{%- endif -%} class="btn" {% if link == blank %}role="link" aria-disabled="true"{% else %}href="{{ link }}"{% endif %}>{{ block.settings.label | escape }}</{%- if link == blank -%}button{%- else -%}a{%- endif -%}>',
+    '<{{ heading_tag }} class="title">{{ section.settings.heading | escape }}</{{ heading_tag }}>',
+    "<h{{ level }} class=\"title\">{{ section.settings.heading | escape }}</h{{ level }}>",
+  ].join("\n");
+  assert.deepEqual(findHardCoded(clean), []);
+
+  const typed = [
+    '<{% if x %}h1{% else %}h2{% endif %} class="a">Free shipping</{% if x %}h1{% else %}h2{% endif %}>',
+    '<{{ tag }} class="b" aria-label="Close menu"></{{ tag }}>',
+    "<{{ tag }} class=\"c\">{{ 'Shop now' }}</{{ tag }}>",
+  ].join("\n");
+  assert.deepEqual(findHardCoded(typed), [
+    { line: 1, kind: "text", text: "Free shipping" },
+    { line: 2, kind: "aria-label=", text: "Close menu" },
+    { line: 3, kind: "liquid string", text: "Shop now" },
+  ]);
+});
+
+// A "<" in prose before Liquid is not a tag. Its finding reads as it did before tags named in Liquid
+// were known, so a baseline key written then still matches, and nothing the guard puts in its place
+// shows in the text.
+test("a < in prose before Liquid reports the text as it always did", () => {
+  assert.deepEqual(texts("<p>Only <{{ n }} left, hurry up friend</p>"), ["Only < left, hurry up friend"]);
+  assert.deepEqual(texts("<p>Save <{{ n }}% today only</p>"), ["Save < % today only"]);
+  assert.deepEqual(texts("<p>I like <{% if a %} Free shipping{% endif %}</p>"), ["I like <", "Free shipping"]);
+  assert.deepEqual(texts("<span>Total <{% assign q = 1 %}Free delivery here</span>"), ["Total <", "Free delivery here"]);
+});
+
+// The words after such a "<" are not a tag's attributes, even with a ">" further on: read that way,
+// "Save <{{ n }}% off. Free shipping over now > 50" reported only "Save".
+test("a < before Liquid in prose is not read as a tag up to a later >", () => {
+  assert.deepEqual(texts("<p>Save <{{ n }}% off. Free shipping over now > 50</p>"), ["Save < % off. Free shipping over now > 50"]);
+  assert.deepEqual(texts("<p>Save <{{ n }} off. Free shipping over now > 50</p>"), ["Save < off. Free shipping over now > 50"]);
+  assert.deepEqual(texts("<p>Save <{% if a %}big{% endif %} today > now</p>"), ["Save <", "big", "today > now"]);
+  assert.deepEqual(texts([
+    "<{{ tag }} {{ block.shopify_attributes }}>{{ x }}</{{ tag }}>",
+    '<{{ tag }}\n  class="a"\n>{{ x }}</{{ tag }}>',
+    '<{% if h1 %}h1{% else %}h2{% endif %} class="a" {{ attrs }}>{{ x }}</{% if h1 %}h1{% else %}h2{% endif %}>',
+    "<h{{ level }}>{{ x }}</h{{ level }}>",
+  ].join("\n")), []);
+});
+
+// A tag whose name is typed and whose attributes Liquid adds stays a tag, whatever the attributes:
+// <product-form{% if x %} hidden{% endif %}> failed as text "<product-form" on one theme.
+test("Liquid after a typed tag name adds attributes, even a bare one like hidden", () => {
+  assert.deepEqual(texts([
+    "<product-form{% if show_reseller %} hidden{% endif %}>",
+    "</product-form>",
+    '<div{% if x %} hidden{% endif %} class="a">{{ x }}</div>',
+    "<button{%- if sold_out %} disabled{% endif -%}>{{ label }}</button>",
+    "<h{{ level }}>{{ x }}</h{{ level }}>",
+  ].join("\n")), []);
+  assert.deepEqual(texts('<div{% if x %} hidden{% endif %} title="Free shipping">Sold out</div>'), ["Free shipping", "Sold out"]);
+  assert.deepEqual(texts("<p>Save <{{ n }}% off. Free shipping over now > 50</p>"), ["Save < % off. Free shipping over now > 50"]);
+  assert.deepEqual(texts("<p>Save <{% if a %}big{% endif %} today > now</p>"), ["Save <", "big", "today > now"]);
+});
+
 test("an exception passes only with the marker and a reason", () => {
   assert.deepEqual(texts("{% # hard-coded-ok: brand name, never changes %}\n<span>Devote</span>"), []);
   assert.deepEqual(texts("<span>Devote</span>{% # hard-coded-ok: brand name %}"), []);
