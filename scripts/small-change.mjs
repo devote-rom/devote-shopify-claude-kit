@@ -15,7 +15,7 @@ import { spawnSync } from "node:child_process";
 
 export const MAX_LINES = 20;
 // "order" with no letter before it, so border-radius is not money; taxonomy is, which fails toward the full deploy
-const MONEY = /(?<![a-z])(cart|checkout|price|money|discount|gift[_-]?card|tax|shipping|order|payment|currency|subtotal)/i;
+export const MONEY = /(?<![a-z])(cart|checkout|price|money|discount|gift[_-]?card|tax|shipping|order|payment|currency|subtotal)/i;
 
 /**
  * @param {{ path: string, isNew?: boolean, binary?: boolean, added?: string[], removed?: string[], error?: string }[]} changes

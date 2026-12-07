@@ -121,6 +121,39 @@ approving sees exactly what was and was not checked. Then approve and release as
 pushes only the files that differ from live. Use the preview theme already in package.json; a
 same-day follow-up never needs a new theme.
 
+### The scoped lane for a change to a few pages
+
+A change that is not small, but only reaches a few pages (a new section on one template, a script and
+its data files for the product page), does not need every walk on every page either: the full run
+mostly measures live code that already passed, and often ends in Shopify's 429.
+`npm run deploy -- --scoped` reads what differs from live the same way the fast lane does, and works
+out the pages itself (`scripts/scoped-change.mjs`):
+
+1. **Which templates.** Each changed section, snippet, block, template or asset is followed up to the
+   templates that render it: `render`, `include`, `section`, `content_for 'block'`, the section and
+   block types in template JSON, and an asset's name in the files that load it.
+2. **Which pages.** One page per template from `design/seo-pages.json` and `design/state-pages.json`,
+   with the state pages of the same kind (sold out, on sale) for the walks that open them in a full
+   run. An alternate template takes its page from `design/template-pages.json`
+   (`{ "page.explore": "/pages/explore" }`); one not listed there is opened as `?view=<name>` on a
+   page of its kind.
+3. **Which walks.** Accessibility, visual and live comparison on those pages, widths and the
+   browsers on one page per template, and SEO on those that are in `design/seo-pages.json`. Journeys
+   only when the change touches a product form, variant, cart, search or menu; forms only when a
+   form changed (the forms walk still reads every page); speed only when an image, video, stylesheet
+   or script changed. Never carry-over: it is for rebuilds.
+
+It takes the full run instead, and says why in one line, when anything shared changed: `layout/`,
+theme settings, locales, a section group, the header, footer, cart drawer, product card or price, an
+asset the layout loads, a change that reaches more than four kinds of template (product, collection,
+page and so on), or a file it cannot find a page for. An asset data file (JSON and the like, fetched
+by a script, never drawn) needs no page walks: deploy stops if it does not parse, and the QA pass
+lists it as "data only, check the data", so the person approving checks what the script does with it.
+
+The QA pass lists every walk and page left out, approve prints that list, and approve and release
+refuse anything without a pass for this exact code, as with the fast lane. The handover says what was
+not checked.
+
 ## Forms keep their destination
 
 A form is judged by where its entries go, never by how it looks. Every form on the live site (an
@@ -289,6 +322,7 @@ npm run pages                         # find sold-out, sale, many-variant and lo
 npm run deploy                        # the only push to the preview: QA, push, checks, then the review link
 npm run deploy -- --skip-walks        # while matching the design; never the deploy before a report
 npm run deploy -- --small --page /x   # fast lane: a copy fix or a few lines in one file, checks that page only
+npm run deploy -- --scoped            # middle lane: the walks a change can affect, on the pages that render it
 shopify theme pull --live             # Live Sync: allowed when the theme folders have nothing uncommitted
 npm run live-sync -- --store <store>  # the same Live Sync with templates, settings and locales, which .shopifyignore keeps out of a pull into the repo
 npm run approve -- --by "Name"        # a PERSON, in their own terminal, after checking the review link and any changed pictures
