@@ -97,6 +97,20 @@ test("a < in prose before Liquid reports the text as it always did", () => {
   assert.deepEqual(texts("<span>Total <{% assign q = 1 %}Free delivery here</span>"), ["Total <", "Free delivery here"]);
 });
 
+// The words after such a "<" are not a tag's attributes, even with a ">" further on: read that way,
+// "Save <{{ n }}% off. Free shipping over now > 50" reported only "Save".
+test("a < before Liquid in prose is not read as a tag up to a later >", () => {
+  assert.deepEqual(texts("<p>Save <{{ n }}% off. Free shipping over now > 50</p>"), ["Save < % off. Free shipping over now > 50"]);
+  assert.deepEqual(texts("<p>Save <{{ n }} off. Free shipping over now > 50</p>"), ["Save < off. Free shipping over now > 50"]);
+  assert.deepEqual(texts("<p>Save <{% if a %}big{% endif %} today > now</p>"), ["Save <", "big", "today > now"]);
+  assert.deepEqual(texts([
+    "<{{ tag }} {{ block.shopify_attributes }}>{{ x }}</{{ tag }}>",
+    '<{{ tag }}\n  class="a"\n>{{ x }}</{{ tag }}>',
+    '<{% if h1 %}h1{% else %}h2{% endif %} class="a" {{ attrs }}>{{ x }}</{% if h1 %}h1{% else %}h2{% endif %}>',
+    "<h{{ level }}>{{ x }}</h{{ level }}>",
+  ].join("\n")), []);
+});
+
 test("an exception passes only with the marker and a reason", () => {
   assert.deepEqual(texts("{% # hard-coded-ok: brand name, never changes %}\n<span>Devote</span>"), []);
   assert.deepEqual(texts("<span>Devote</span>{% # hard-coded-ok: brand name %}"), []);

@@ -78,8 +78,12 @@ export function isAllowed(text) {
 }
 
 const lineAt = (src, i) => src.slice(0, i).split("\n").length;
-// A tag's name with Liquid in it: "<", "</" or "<h", then name characters and Liquid.
-const TAG_NAME_RUN = /<\/?(?:[\w:-]|{%[^%]*%}|{{[^}]*}})+/g;
+// A tag's name with Liquid in it: "<", "</" or "<h", then name characters and Liquid, ending where
+// a name ends (a space, "/" or ">"). "<{{ n }}% off" is prose.
+const TAG_NAME_RUN = /<\/?(?:[\w:-]|{%[^%]*%}|{{[^}]*}})+(?=[\s/>]|$)/g;
+// After a name built in Liquid, what is not blank is attributes only if it sets one: "<{{ n }} off
+// now > 50" is prose, "<{{ tag }} class="a">" and "<{{ tag }} {{ attrs }}>" are tags.
+const notAttributes = (attrs) => /[^\s\u0001\u0002]/.test(attrs) && !attrs.includes("=");
 const FILL = "\u0002"; // stands where Liquid built a tag's name, until step 3 knows it was a tag
 
 // Check one Liquid statement (the inside of {{ }} as "echo ...", or one line of a tag).
@@ -142,6 +146,7 @@ export function findHardCoded(src) {
 
   // 3. Markup: check text attributes, then take the tags out.
   s = s.replace(/<\/?([a-zA-Z\u0002][\w:\u0002-]*)((?:[^<>"']|"[^"]*"|'[^']*')*)\/?>|<![^>]*>/g, (whole, name, attrs, i) => {
+    if (name?.includes(FILL) && notAttributes(attrs)) return whole;
     if (attrs) {
       const submit = /^input$/i.test(name) && /\btype\s*=\s*["']?(submit|button|reset)\b/i.test(attrs);
       for (const a of attrs.matchAll(/([\w:@.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)) {
