@@ -121,6 +121,62 @@ approving sees exactly what was and was not checked. Then approve and release as
 pushes only the files that differ from live. Use the preview theme already in package.json; a
 same-day follow-up never needs a new theme.
 
+### The scoped lane for a change to a few pages
+
+A change that is not small, but only reaches a few pages (a new section on one template, a script and
+its data files for the product page), does not need every walk on every page either: the full run
+mostly measures live code that already passed, and often ends in Shopify's 429.
+`npm run deploy -- --scoped` reads what differs from live the same way the fast lane does, and works
+out the pages itself (`scripts/scoped-change.mjs`):
+
+1. **Which templates.** Each changed section, snippet, block, template or asset is followed up to the
+   templates that render it: `render`, `include`, `section`, `content_for 'block'` (its `type:`
+   wherever it sits in the tag), the section and block types in template JSON (`templates/`,
+   `templates/customers/` and `templates/metaobject/`), and an asset's file name in the files that
+   load it.
+2. **Which pages.** A page must be one that really uses the template. A template with no alternates
+   takes its pages from `design/seo-pages.json` and `design/state-pages.json`, with the state pages of
+   the same kind (sold out, on sale) for the walks that open them in a full run. A default template
+   whose kind also has alternates (`page.json` beside `page.about.json`) is walked only on a page
+   named for it in `design/template-pages.json` (`{ "page": "/pages/contact" }`), because a page in
+   the lists may be assigned one of the alternates. An alternate template takes its page from the
+   same file (`{ "page.explore": "/pages/explore" }`); one not listed there is opened as
+   `?view=<name>` on a page of its kind, which Shopify always draws with that template. A page named
+   in that file is never taken on trust: deploy checks it against the Admin API catalogue
+   (`scripts/qa/catalogue.mjs`, which reads each product, collection and page's assigned template),
+   so a wrong entry, or one left stale after the page was reassigned in the admin, takes the full
+   run. So does a catalogue that cannot say: no `shopify store auth` (pages need `read_content`), a
+   handle it does not have, or a blog, article or metaobject page, whose templates it does not read.
+3. **Which walks.** Accessibility, visual and live comparison on those pages, widths and the
+   browsers on one page per template, and SEO on those that are in `design/seo-pages.json`.
+   Journeys whenever a page is a product, collection, cart or search page, or the change touches a
+   product form, variant, cart, search or menu. Forms when a form changed: the forms walk then reads
+   the homepage and every page in the live sitemap, not only the scoped pages, and deploy says so.
+   Speed for any changed asset, any changed section or snippet with its own CSS or JS, or a changed
+   line with an image, video, stylesheet or script. Never carry-over: it is for rebuilds.
+
+It takes the full run instead, and says why in one line, when anything shared changed: `layout/`,
+theme settings, locales, a section group, the header, footer, cart drawer, product card or price, an
+asset the layout loads, any template (metaobject templates included) or settings JSON that differs
+from live in the repo or on the preview (the editor's colours, fonts and sections can change any
+page), a change that reaches more
+than four kinds of template (product, collection, page and so on), or a file it cannot find a page
+for. That includes an asset only named by a built-up name (`'icon-' | append: name`): nothing says
+where it shows. So does a template on live or the preview that the repo lacks (run a Live Sync), and
+any `render`, `include`, `section` or `content_for 'block'` that takes its name from a variable.
+`--scoped` refuses `--with-json`, as the fast lane does, and stops when a changed template is not on
+the preview as the repo has it: deploy it with a full `npm run deploy -- --with-json --json <file>`.
+
+An asset data file (`.json`, `.csv`, `.txt` and the like; a `.json.liquid` is code) is followed like
+any other asset: named in the layout or a shared piece, it takes the full run; named in a section on
+one template, that template's pages are walked. When no theme file names it (a script builds its URL),
+no page walk opens it: deploy stops if a JSON one does not parse, and the output and the QA pass say
+"data only, check the data", so the person approving checks what the script does with it.
+
+The QA pass lists every walk and page left out, approve prints that list, and approve and release
+refuse anything without a pass for this exact code, as with the fast lane. The handover says what was
+not checked.
+
 ## Forms keep their destination
 
 A form is judged by where its entries go, never by how it looks. Every form on the live site (an
@@ -290,6 +346,7 @@ npm run pages                         # find sold-out, sale, many-variant and lo
 npm run deploy                        # the only push to the preview: QA, push, checks, then the review link
 npm run deploy -- --skip-walks        # while matching the design; never the deploy before a report
 npm run deploy -- --small --page /x   # fast lane: a copy fix or a few lines in one file, checks that page only
+npm run deploy -- --scoped            # middle lane: the walks a change can affect, on the pages that render it
 shopify theme pull --live             # Live Sync: allowed when the theme folders have nothing uncommitted
 npm run live-sync -- --store <store>  # the same Live Sync with templates, settings and locales, which .shopifyignore keeps out of a pull into the repo
 npm run approve -- --by "Name"        # a PERSON, in their own terminal, after checking the review link and any changed pictures

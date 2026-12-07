@@ -9,6 +9,9 @@
 //   npm run deploy -- --skip-walks   # while iterating: no SEO or speed, and it says so (not for handover)
 //   npm run deploy -- --small --page /products/x   # fast lane for a small change: checks that one page
 //                                    # only, and the QA pass says what did not run (scripts/small-change.mjs)
+//   npm run deploy -- --scoped       # middle lane: only the walks the change can affect, on the pages
+//                                    # that render it; the full run when anything shared changed
+//                                    # (scripts/scoped-change.mjs)
 //   npm run deploy -- --with-json    # also push your template/settings changes, only if safe
 //                                    # (changed locales/*.json go on every deploy, once the editor check passes)
 //   npm run deploy -- --pull         # just bring editor changes and other people's code into the repo
@@ -45,6 +48,8 @@ import { servesShopify, unlock as unlockStorefront, walkTarget } from "./qa/prev
 import { codeHash, reviewStatus } from "./review-stamp.mjs";
 import { CODE_GLOBS, classify, codeFilesIn, hashFile } from "./theme-sync.mjs";
 import { lineChanges, smallNotRun, smallVerdict } from "./small-change.mjs";
+import { dataErrors, editorDiffers, mappingProof, metaobjectTemplatesIn, scopeChange, scopedNotes, scopedNotRun, scopedWalks, templatesOnlyIn } from "./scoped-change.mjs";
+import { readCatalogue } from "./qa/catalogue.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const arg = (name) => flag(name);
@@ -67,6 +72,8 @@ const DOMAIN = (arg("--domain") || process.env.SHOP_DOMAIN || "").replace(/^http
 const SKIP_WALKS = process.argv.includes("--skip-walks");
 const FIRST_SYNC = process.argv.includes("--first-sync");
 const SMALL = process.argv.includes("--small");
+const SCOPED = process.argv.includes("--scoped");
+if (SCOPED && (SMALL || SKIP_WALKS || PULL_ONLY || WITH_JSON)) { console.log("--scoped cannot go with --small, --skip-walks, --pull or --with-json: it picks its own pages, template and settings JSON can change any page, and it is a real check. Stopping."); process.exit(1); }
 const PAGES = pathList(arg("--page"), "--page").map((p) => (p.startsWith("/") ? p : `/${p}`));
 if (SMALL) {
   if (WITH_JSON || SKIP_WALKS || PULL_ONLY) { console.log("--small cannot go with --with-json, --skip-walks or --pull: template JSON never takes the fast lane, and the fast lane is a real check. Stopping."); process.exit(1); }
@@ -89,6 +96,7 @@ const unlock = () => { try { rmSync(LOCK, { recursive: true, force: true }); } c
 process.on("exit", unlock);
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => process.exit(130));
 // locales too: the theme editor's "Edit default theme content" writes locales/*.json
+const METAOBJECT_GLOB = "templates/metaobject/*.json";
 const EDITOR_GLOBS = ["templates/*.json", "templates/customers/*.json", "config/settings_data.json", "sections/*.json", "locales/*.json"];
 
 const run = (args, opts = {}) => execCli("shopify", args, { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", ...opts });
@@ -254,21 +262,66 @@ if (PULL_ONLY || editedInEditor.length) {
 // preview: release ships everything that differs from live, so a one-line fix on top of a bigger change
 // already on the preview is not small.
 let PREVIOUS_PENDING = [];
-if (SMALL) {
-  const liveDir = mkdtempSync(join(tmpdir(), "small-live-"));
-  run(["theme", "pull", "--store", STORE, "--theme", String(liveIds[0]), "--path", liveDir, ...[...CODE_GLOBS, ...EDITOR_GLOBS].flatMap((g) => ["--only", g])]);
+// What release would ship: code that differs from live, changed locales, and template or settings files
+// live does not have yet. Read the same way by the fast lane and the scoped lane.
+function changesAgainstLive(lane) {
+  const liveDir = mkdtempSync(join(tmpdir(), `${lane}-live-`));
+  run(["theme", "pull", "--store", STORE, "--theme", String(liveIds[0]), "--path", liveDir, ...[...CODE_GLOBS, ...EDITOR_GLOBS, ...(lane === "scoped" ? [METAOBJECT_GLOB] : [])].flatMap((g) => ["--only", g])]);
   const liveCode = Object.fromEntries(codeFilesIn(liveDir).map((f) => [f, hashFile(join(liveDir, f))]));
-  if (!Object.keys(liveCode).length) { console.log("Pulled no code from the live theme, so it is not known how big this change is. Run a full npm run deploy."); process.exit(1); }
+  if (!Object.keys(liveCode).length) { console.log("Pulled no code from the live theme, so it is not known what this change touches. Run a full npm run deploy."); process.exit(1); }
   const changes = Object.keys(localCode).filter((f) => liveCode[f] !== localCode[f]).map((f) => (
     f in liveCode ? { path: f, ...lineChanges(join(liveDir, f), join(ROOT, f)) } : { path: f, isNew: true }
   ));
   for (const f of list(ROOT).filter((f) => f.startsWith("locales/") && (!existsSync(join(liveDir, f)) || hash(join(liveDir, f)) !== hash(join(ROOT, f))))) changes.push({ path: f });
-  // release also pushes any template or settings file live does not have yet, so those count too
   for (const f of list(ROOT).filter((f) => !f.startsWith("locales/") && !existsSync(join(liveDir, f)))) changes.push({ path: f, isNew: true });
+  return { changes, liveDir };
+}
+if (SMALL) {
+  const { changes } = changesAgainstLive("small");
   const small = smallVerdict(changes);
   if (!small.ok) { console.log(`Not a small change: ${small.why}. Run a full npm run deploy.`); process.exit(1); }
   console.log(`Fast lane: ${changes.map((c) => c.path).join(", ")}. Only ${PAGES.join(", ")} will be checked.`);
 }
+// 1c. The scoped lane (scripts/scoped-change.mjs): the pages that render the change and the walks it
+// can affect. Anything shared, or a file no page can be found for, takes the full run and says why.
+let SCOPE = null;
+if (SCOPED) {
+  const { changes, liveDir } = changesAgainstLive("scoped");
+  const bad = dataErrors(ROOT, changes);
+  if (bad.length) { console.log(`Not deploying: these data files do not parse, and the script that fetches them would fail:\n  ${bad.join("\n  ")}`); process.exit(1); }
+  const unpushed = changes.map((c) => c.path).filter((f) => /^(templates\/.+|sections\/[^/]+)\.json$/.test(f) && (!existsSync(join(remote, f)) || hash(join(remote, f)) !== hash(join(ROOT, f))));
+  if (unpushed.length) {
+    for (const f of unpushed) console.log(`Not deploying: ${f} ${existsSync(join(remote, f)) ? "on the preview is not the repo's copy" : "is not on the preview"}, and --scoped never pushes template JSON, so the walks would not test it.`);
+    console.log(`Deploy it with a full run: npm run deploy -- --with-json --json ${unpushed.join(",")}`);
+    process.exit(1);
+  }
+  // Template, settings and section group JSON live already has, in the repo or on the preview: the
+  // editor's work, which can change any page, so it never rides along on a few pages' walks.
+  // Metaobject templates are editor-owned too, but outside list() (which also decides what --with-json
+  // pushes), so the scoped lane pulls the preview's copies itself.
+  const previewMeta = mkdtempSync(join(tmpdir(), "scoped-meta-"));
+  let metaMiss = null;
+  try { run(["theme", "pull", "--store", STORE, "--theme", THEME, "--path", previewMeta, "--only", METAOBJECT_GLOB]); }
+  catch (e) { metaMiss = String(e.message).split("\n")[0]; }
+  const editorFiles = [...list(ROOT), ...remoteFiles, ...[ROOT, previewMeta, liveDir].flatMap(metaobjectTemplatesIn)].filter((f) => !f.startsWith("locales/"));
+  let plan = scopeChange({ root: ROOT, changes, editorDiff: editorDiffers(liveDir, [ROOT, remote, previewMeta], editorFiles), elsewhere: templatesOnlyIn(ROOT, [liveDir, remote, codeRemoteDir, previewMeta]) });
+  if (!plan.full && metaMiss) plan = { full: true, why: `the preview's metaobject templates could not be pulled to compare with live (${metaMiss})` };
+  // A page named in design/template-pages.json counts only once the Admin API says it uses that template.
+  if (!plan.full && plan.mapped.length) {
+    let cat = await readCatalogue({ store: STORE });
+    if (cat.ok && cat.from === "admin" && !cat.templates) cat = await readCatalogue({ store: STORE, fresh: true });
+    const unproven = mappingProof(plan.mapped, cat, STORE);
+    if (unproven) plan = { full: true, why: unproven };
+  }
+  if (plan.full) console.log(`Scoped lane: full run instead, because ${plan.why}.`);
+  else {
+    SCOPE = plan;
+    console.log(`Scoped lane: ${changes.map((c) => c.path).join(", ")}.`);
+    if (plan.templates.length) console.log(`Templates: ${plan.templates.join(", ")}. Pages: ${plan.pages.all.join(", ")}.`);
+    for (const n of scopedNotes(plan)) console.log(`${n[0].toUpperCase()}${n.slice(1)}.`);
+  }
+}
+const LANE_PAGES = SMALL || SCOPE;
 
 // 2. Code only ships after /code-review and /security-review have seen it (scripts/review-stamp.mjs).
 const review = reviewStatus();
@@ -370,9 +423,10 @@ if (PRELAUNCH) {
 // The state pages (sold out, on sale, most variants, 404, cart...) the walks also open
 // (scripts/qa/page-list.mjs). Found from live when missing or a month old; could not look means the
 // walks run without them, and the QA pass says so.
-const notRun = SMALL ? smallNotRun(PAGES) : PRELAUNCH ? ["live comparison", "journeys"] : [];
 const stateAge = stateAgeDays();
-if (!SMALL && !PRELAUNCH && (stateAge === null || stateAge > 30 || stateIncomplete())) {
+const STATES_STALE = stateAge === null || stateAge > 30 || stateIncomplete();
+const notRun = SMALL ? smallNotRun(PAGES) : SCOPE ? scopedNotRun(SCOPE, { prelaunch: PRELAUNCH, statesMissing: STATES_STALE }) : PRELAUNCH ? ["live comparison", "journeys"] : [];
+if (!LANE_PAGES && !PRELAUNCH && STATES_STALE) {
   console.log("\nFinding sold-out, sale and other state pages on live (design/state-pages.json)");
   const r = spawnSync(process.execPath, [join(ROOT, "scripts/qa/find-state-pages.mjs")], { cwd: ROOT, stdio: "inherit", env: { ...process.env, SHOP_DOMAIN: DOMAIN } });
   if (r.status !== 0) notRun.push("sold-out, sale and other product state pages");
@@ -380,17 +434,17 @@ if (!SMALL && !PRELAUNCH && (stateAge === null || stateAge > 30 || stateIncomple
 const failedWalks = [];
 let visualToLook = 0;
 const ONLY = PAGES.join(",");
-// The fast lane walks a few pages only, and the visual walk rewrites pending.json with just its own
-// shots. Pictures still waiting for a person on other pages stay on the list; one the approver already
-// accepted (its picture is the baseline now) drops off.
-if (SMALL) {
+// The fast and scoped lanes walk a few pages only, and the visual walk rewrites pending.json with just
+// its own shots. Pictures still waiting for a person on other pages stay on the list; one the approver
+// already accepted (its picture is the baseline now) drops off.
+if (LANE_PAGES) {
   const accepted = (s) => existsSync(join(VISUAL_BASE, `${s}.png`)) && existsSync(join(VISUAL_OUT, `${s}.png`)) && hashFile(join(VISUAL_BASE, `${s}.png`)) === hashFile(join(VISUAL_OUT, `${s}.png`));
   PREVIOUS_PENDING = readVisualPending().filter((s) => !accepted(s));
 }
 for (const [label, script, env] of SMALL ? [
   ["visual", "scripts/qa/visual-walk.mjs", { PREVIEW_URL, VISUAL_PAGES: ONLY }],
   ["accessibility", "scripts/qa/a11y-walk.mjs", { PREVIEW_URL, A11Y_PAGES: ONLY }],
-] : [
+] : SCOPE ? scopedWalks(SCOPE, { previewUrl: PREVIEW_URL, liveUrl: target.liveUrl, prelaunch: PRELAUNCH, runs: process.env.RUNS || "3" }) : [
   ["carry-over", "scripts/qa/carryover-walk.mjs", { SHOPIFY_STORE: STORE, THEME_ID: THEME, SHOP_DOMAIN: DOMAIN, CARRYOVER_BASE: new URL(PREVIEW_URL).origin }],
   ["forms", "scripts/qa/forms-walk.mjs", { PREVIEW_URL, LIVE_URL: target.liveUrl }],
   ["SEO", "scripts/qa/seo-walk.mjs", { PREVIEW_URL }],
@@ -411,7 +465,7 @@ for (const [label, script, env] of SMALL ? [
   console.log(`\n${label} check on ${PREVIEW_URL}`);
   const r = spawnSync(process.execPath, [join(ROOT, script)], { cwd: ROOT, stdio: "inherit", env: { ...process.env, ...walkEnv, ...env } });
   // the visual walk's 2 means pictures changed for a person to look at, not a broken build
-  if (SMALL && label === "visual" && PREVIOUS_PENDING.length) {
+  if (LANE_PAGES && label === "visual" && PREVIOUS_PENDING.length) {
     const shots = [...new Set([...readVisualPending(), ...PREVIOUS_PENDING])].sort();
     writeFileSync(VISUAL_PENDING, JSON.stringify({ at: new Date().toISOString(), shots }, null, 2) + "\n");
     if (r.status === 0 || r.status === 2) { visualToLook = shots.length; continue; }
@@ -429,10 +483,19 @@ if (process.env.SKIP_QA === "1") {
 }
 let commit = null;
 try { commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch {}
-writeQaPass({ codeHash: PUSHED_HASH, store: STORE, theme: THEME, commit, visualPending: readVisualPending(), notRun, ...(SMALL ? { lane: "small", pages: PAGES } : {}) });
+const lane = SMALL ? { lane: "small", pages: PAGES } : SCOPE ? { lane: "scoped", pages: SCOPE.pages.all, templates: SCOPE.templates, dataOnly: SCOPE.dataOnly, notes: scopedNotes(SCOPE) } : {};
+writeQaPass({ codeHash: PUSHED_HASH, store: STORE, theme: THEME, commit, visualPending: readVisualPending(), notRun, ...lane });
 if (SMALL) {
   console.log(`\nPushed to the ${TARGET_IS_LIVE ? "development store's live theme" : "preview"} by the fast lane. QA, code review, security review, and visual and accessibility on ${PAGES.join(", ")} passed.`);
   console.log(`NOT CHECKED: ${notRun.join(", ")}. Say so in the handover.`);
+  if (visualToLook) console.log(`${visualToLook} picture(s) changed or are new (parity/visual/pending.json). The person approving looks at each one.`);
+  process.exit(0);
+}
+if (SCOPE) {
+  const walked = SCOPE.pages.all.length ? ` ${scopedWalks(SCOPE, { previewUrl: PREVIEW_URL, liveUrl: target.liveUrl, prelaunch: PRELAUNCH }).map(([l]) => l).join(", ")} on ${SCOPE.pages.all.join(", ")}` : " no page walks (data only)";
+  console.log(`\nPushed to the ${TARGET_IS_LIVE ? "development store's live theme" : "preview"} by the scoped lane. QA, code review, security review, and${walked} passed.`);
+  console.log(`NOT CHECKED: ${notRun.join("; ")}. Say so in the handover.`);
+  for (const n of scopedNotes(SCOPE).filter((n) => !n.startsWith("data only"))) console.log(`${n[0].toUpperCase()}${n.slice(1)}.`);
   if (visualToLook) console.log(`${visualToLook} picture(s) changed or are new (parity/visual/pending.json). The person approving looks at each one.`);
   process.exit(0);
 }
