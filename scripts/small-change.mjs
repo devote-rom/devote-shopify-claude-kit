@@ -46,10 +46,11 @@ export function smallVerdict(changes) {
 
 /** The lines added and removed between the theme's copy of a file and the repo's. */
 export function lineChanges(themeCopy, repoCopy) {
-  const r = spawnSync("git", ["diff", "--no-index", "--no-color", "-U0", "--", themeCopy, repoCopy], { encoding: "utf8" });
+  // --ignore-cr-at-eol: a CRLF repo copy of an LF theme file differs by its changed lines, not every line.
+  const r = spawnSync("git", ["diff", "--no-index", "--no-color", "--ignore-cr-at-eol", "-U0", "--", themeCopy, repoCopy], { encoding: "utf8" });
   if (r.error || r.status > 1) return { error: String(r.error?.message || r.stderr || "git diff failed").split("\n")[0] };
   if (/^Binary files /m.test(r.stdout)) return { binary: true };
-  const lines = r.stdout.split("\n");
+  const lines = r.stdout.split("\n").map((l) => l.replace(/\r$/, ""));
   return {
     added: lines.filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1)),
     removed: lines.filter((l) => l.startsWith("-") && !l.startsWith("---")).map((l) => l.slice(1)),

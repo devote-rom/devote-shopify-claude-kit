@@ -31,6 +31,7 @@ import { FIXED_STATE_PAGES, MISSING_PATH } from "./qa/page-list.mjs";
 import { FORM_APP_SCRIPTS, FORM_HOSTS } from "./qa/forms-walk.mjs";
 import { MONEY } from "./small-change.mjs";
 import { AUTH_COMMAND } from "./qa/catalogue.mjs";
+import { hashFile } from "./theme-sync.mjs";
 
 export const MAX_TEMPLATE_KINDS = 4;
 const DIRS = ["layout", "sections", "snippets", "blocks", "templates", "templates/customers", "templates/metaobject", "assets"];
@@ -261,7 +262,7 @@ export function templatesOnlyIn(root, dirs) {
 
 /** Editor-owned files (template, settings, section group JSON) whose copy in any of dirs differs from live's. */
 export function editorDiffers(liveDir, dirs, files) {
-  const same = (a, b) => readFileSync(a).equals(readFileSync(b));
+  const same = (a, b) => hashFile(a) === hashFile(b); // line endings are not a difference
   return [...new Set(files)].sort().filter((f) => existsSync(join(liveDir, f)) && dirs.some((d) => existsSync(join(d, f)) && !same(join(d, f), join(liveDir, f))));
 }
 
