@@ -19,7 +19,8 @@
 //                                    # the theme's copy of a file you also have goes in .theme-incoming/)
 //   npm run deploy -- --first-sync   # first deploy from this repo to a theme, when nobody else has pushed to it
 //   npm run deploy -- --with-json --json templates/product.json,templates/collection.json
-//                                    # push only these editor files of yours (parallel page builds)
+//                                    # push only these editor files of yours (parallel page builds);
+//                                    # --json and --page can also be repeated, and every copy counts
 // Runs one at a time: a second deploy waits for the first (lock in .deploy.lock), so two
 // people or agents deploying together never interleave a pull, a baseline and a push.
 //
@@ -41,7 +42,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { reviewLink } from "./approval.mjs";
-import { execCli, flag, flagValues, slashes, slashKeys, sleepSync } from "./platform.mjs";
+import { execCli, flag, flagList, flagValues, slashes, slashKeys, sleepSync } from "./platform.mjs";
 import { checkStore } from "./dev-store.mjs";
 import { servesShopify, unlock as unlockStorefront, walkTarget } from "./qa/preview-session.mjs";
 import { codeHash, reviewStatus } from "./review-stamp.mjs";
@@ -51,32 +52,35 @@ import { dataErrors, editorDiffers, mappingProof, metaobjectTemplatesIn, scopeCh
 import { readCatalogue } from "./qa/catalogue.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const arg = (name) => flag(name);
-const STORE = arg("--store") || process.env.SHOPIFY_STORE;
-const THEME = arg("--theme") || process.env.THEME_ID;
+const STORE = flag("--store") || process.env.SHOPIFY_STORE;
+const THEME = flag("--theme") || process.env.THEME_ID;
 if (!STORE || !THEME) { console.log("Say which store and theme: --store x.myshopify.com --theme <id>, or SHOPIFY_STORE and THEME_ID. Stopping."); process.exit(1); }
-for (const n of ["--store", "--theme"]) {
+for (const n of ["--store", "--theme", "--domain"]) {
   const all = flagValues(n);
-  if (all.length > 1) console.log(`${n} was given ${all.length} times (${all.join(", ")}). Using ${arg(n)}, the last one, which is the one typed after npm run deploy --.`);
+  if (all.length > 1) console.log(`${n} was given ${all.length} times (${all.join(", ")}). Using ${flag(n)}, the last one, which is the one typed after npm run deploy --.`);
 }
 const WITH_JSON = process.argv.includes("--with-json");
 const PULL_ONLY = process.argv.includes("--pull");
 const BASELINE = join(ROOT, ".editor-baseline.json");
-const ONLY_JSON = arg("--json") ? arg("--json").split(",").map((f) => f.trim()).filter(Boolean) : null;
+const ONLY_JSON = flagList("--json").length ? flagList("--json").map(slashes) : null;
 // The store's real domain: the SEO and speed walks test the preview on it, because the
 // myshopify.com address adds a redirect no visitor pays (see DEVOTE-KIT.md, speed). Until the
 // store launches the domain serves the old site, so the walks use the myshopify.com preview with
 // the storefront password instead (scripts/qa/preview-session.mjs).
-const DOMAIN = (arg("--domain") || process.env.SHOP_DOMAIN || "").replace(/^https?:\/\//, "").replace(/\/$/, "");
+const DOMAIN = (flag("--domain") || process.env.SHOP_DOMAIN || "").replace(/^https?:\/\//, "").replace(/\/$/, "");
 const SKIP_WALKS = process.argv.includes("--skip-walks");
 const FIRST_SYNC = process.argv.includes("--first-sync");
 const SMALL = process.argv.includes("--small");
 const SCOPED = process.argv.includes("--scoped");
 if (SCOPED && (SMALL || SKIP_WALKS || PULL_ONLY || WITH_JSON)) { console.log("--scoped cannot go with --small, --skip-walks, --pull or --with-json: it picks its own pages, template and settings JSON can change any page, and it is a real check. Stopping."); process.exit(1); }
-const PAGES = pathList(arg("--page"), "--page").map((p) => (p.startsWith("/") ? p : `/${p}`));
+const PAGES = [...new Set(flagList("--page").flatMap((p) => pathList(p, "--page")).map((p) => (p.startsWith("/") ? p : `/${p}`)))];
+for (const [n, v] of [["--json", ONLY_JSON || []], ["--page", flagList("--page")]]) {
+  const f = v.find((x) => x.startsWith("--"));
+  if (f) { console.log(`${n} is followed by ${f}, another flag, not a value. Give ${n} its value. Stopping.`); process.exit(1); }
+}
 if (SMALL) {
   if (WITH_JSON || SKIP_WALKS || PULL_ONLY) { console.log("--small cannot go with --with-json, --skip-walks or --pull: template JSON never takes the fast lane, and the fast lane is a real check. Stopping."); process.exit(1); }
-  if (!PAGES.length) { console.log("--small needs the page the change shows on: npm run deploy -- --small --page /products/<handle> (comma-separate up to three). Stopping."); process.exit(1); }
+  if (!PAGES.length) { console.log("--small needs the page the change shows on: npm run deploy -- --small --page /products/<handle> (up to three, comma-separated or with --page repeated). Stopping."); process.exit(1); }
   if (PAGES.length > 3) { console.log("--small checks up to three pages. More than that is not a small change: run a full npm run deploy. Stopping."); process.exit(1); }
 }
 const CODE_BASELINE = join(ROOT, ".theme-baseline.json");

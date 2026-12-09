@@ -14,7 +14,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execCli, flag, isMain, slashes } from "./platform.mjs";
+import { execCli, isMain, oneFlagOrStop, slashes } from "./platform.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const THEME_DIRS = ["assets", "blocks", "config", "layout", "locales", "sections", "snippets", "templates"];
@@ -38,7 +38,7 @@ export function syncPlan(live, repo, same, ignored = []) {
 }
 
 function main() {
-  const store = flag("--store") || process.env.SHOPIFY_STORE;
+  const store = oneFlagOrStop("--store") || process.env.SHOPIFY_STORE;
   if (!store) { console.log("Say which store: npm run live-sync -- --store x.myshopify.com, or SHOPIFY_STORE. Nothing changed."); process.exit(1); }
   const dirs = THEME_DIRS.filter((d) => existsSync(join(ROOT, d)));
   let dirty, ignored;

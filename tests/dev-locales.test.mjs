@@ -161,3 +161,15 @@ test("theme dev gets a note about locales; template, section and settings JSON s
     "shopify theme push --theme 3 --only config/settings_data.json",
   ]) assert.equal(pushesEditorFilesDirectly(cmd), true, cmd);
 });
+
+test("dev:locales refuses a --theme or --store given twice with different values, and never pushes", () => {
+  const root = repo();
+  for (const argv of [["--theme", "3", "--theme", "4"], ["--theme", "3", "--store", STORE, "--store", "example.myshopify.com"]]) {
+    const cli = fakeCli();
+    const r = run(argv, { root, exec: cli.exec });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /was given 2 times.*Nothing was pushed/);
+    assert.equal(cli.calls.length, 0, "Shopify was not asked anything");
+  }
+  assert.equal(run(["--theme", "3", "--theme", "3"], { root, exec: fakeCli().exec }).code, 0, "the same value twice is one value");
+});
