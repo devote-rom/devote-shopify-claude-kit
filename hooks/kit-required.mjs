@@ -20,9 +20,9 @@
 // /devote-shopify:setup in that folder, or /devote-shopify:new-brand for a store with no folder yet.
 // Fails open on anything it cannot read: the brand repo's ship gate is the hard stop for publishing.
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { executablePart } from "../scripts/qa/ship-gate.mjs";
-import { isMain } from "../scripts/platform.mjs";
+import { gitBashPath, isMain } from "../scripts/platform.mjs";
 
 const THEME_DIRS = new Set(["sections", "snippets", "blocks", "layout", "assets", "templates", "config", "locales"]);
 const fsExists = (p) => existsSync(p);
@@ -63,14 +63,17 @@ export function editVerdict(filePath, { exists = fsExists } = {}) {
 const STORE_WRITE = /(?:^|[;&|`(]|\s)(?:npx\s+|pnpm\s+dlx\s+|bunx\s+|yarn\s+)?shopify\s+(?:theme\s+(?:push|share|publish|delete)|app\s+(?:deploy|release))\b/;
 const API_THEME_WRITE = /\b(?:themeFilesUpsert|themeFilesDelete|themeFilesCopy|themePublish|themeDelete|themeCreate|themeUpdate)\b|\/themes\/\d+\/assets(?:\.json)?\b[\s\S]*(?:-X\s*(?:PUT|POST|DELETE)|--request\s+(?:PUT|POST|DELETE)|--data|-d\s)|(?:-X\s*(?:PUT|POST|DELETE)|--request\s+(?:PUT|POST|DELETE))[\s\S]*\/themes\/\d+\/assets/;
 
-/** The folder a command acts on: its --path, else a leading cd, else the session's folder. */
-export function commandFolder(command, cwd) {
+/**
+ * The folder a command acts on: its --path, else a leading cd, else the session's folder. A Git Bash
+ * drive path (/d/x) is that drive on Windows.
+ */
+export function commandFolder(command, cwd, platform = process.platform) {
   const path = command.match(/--path[=\s]+(?:"([^"]+)"|'([^']+)'|(\S+))/);
   const cd = command.match(/^\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))\s*(?:&&|;)/);
-  const pick = (m) => m && (m[1] || m[2] || m[3]).replace(/^~(?=\/|$)/, process.env.HOME || "~");
+  const pick = (m) => m && gitBashPath((m[1] || m[2] || m[3]).replace(/^~(?=\/|$)/, process.env.HOME || "~"), platform);
   const base = pick(cd) ? resolve(cwd, pick(cd)) : cwd;
   const p = pick(path);
-  return p ? (isAbsolute(p) ? p : resolve(base, p)) : base;
+  return p ? resolve(base, p) : base;
 }
 
 /** Why a command must wait for the kit, or null to let it through. */

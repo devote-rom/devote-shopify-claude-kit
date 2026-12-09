@@ -63,13 +63,22 @@ export function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+// A Git Bash drive path (/d/x, /D/x, /c) as Windows reads it (D:/x, C:/); any other path, and every
+// path off Windows, as it is: on a Mac /d/x is a folder called d. Every hook and script that takes a
+// folder from a command (cd, --path, git -C) reads it through this. 8 Dec 2026: the no-kit hook
+// resolved `cd "/d/<brand>"` to D:\d\<brand>, a folder that does not exist, and denied the push.
+export function gitBashPath(path, platform = process.platform) {
+  if (platform !== "win32") return path;
+  return path.replace(/^\/([A-Za-z])(?:\/|$)/, (_, drive) => `${drive.toUpperCase()}:/`);
+}
+
 // Was this module run directly (node scripts/x.mjs), not imported? Compared as real paths, and on
 // Windows without case and with Git Bash's /d/ form read as D:/.
 export function isMain(metaUrl, argv1 = process.argv[1], platform = process.platform) {
   if (!argv1) return false;
   const win = platform === "win32";
   const norm = (p) => {
-    if (win) p = p.replace(/^\/([a-z])\//i, "$1:/");
+    p = gitBashPath(p, platform);
     let r;
     try { r = realpathSync(p); } catch { r = resolve(p); }
     return win ? r.replace(/\\/g, "/").toLowerCase() : r;
