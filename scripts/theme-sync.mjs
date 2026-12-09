@@ -26,7 +26,45 @@ export const CODE_FILES = ["config/settings_schema.json"];
 export const CODE_TEMPLATE_DIRS = ["templates", "templates/customers"];
 export const CODE_GLOBS = [...CODE_DIRS.map((d) => `${d}/*`), ...CODE_TEMPLATE_DIRS.map((d) => `${d}/*.liquid`), ...CODE_FILES];
 
-export const hashFile = (p) => createHash("sha256").update(readFileSync(p)).digest("hex").slice(0, 20);
+// Line endings are not a change. A Live Sync can bring a file in with CRLF, and the theme gives it
+// back with LF once pushed; hashing raw bytes made every deploy take the theme's LF copy as someone
+// else's edit and stop, in a loop (Dec 2026). Text files are hashed with CRLF read as LF. Binary files
+// (a known image, font or media extension, or any NUL byte) are hashed as they are.
+const BINARY = /\.(png|jpe?g|gif|webp|avif|ico|bmp|tiff?|heic|woff2?|ttf|otf|eot|mp4|webm|mov|m4v|mkv|avi|mp3|m4a|aac|flac|wav|ogg|pdf|zip|gz|svgz|psd|wasm)$/i;
+export const isText = (p, bytes) => !BINARY.test(p) && !bytes.includes(0);
+const digest = (bytes, len) => createHash("sha256").update(bytes).digest("hex").slice(0, len);
+const recode = (bytes, to) => Buffer.from(bytes.toString("latin1").replace(/\r?\n/g, to), "latin1");
+
+/** The forms of a file's bytes: as stored, with LF endings and with CRLF endings (the same for binary). */
+export function eolForms(p) {
+  const raw = readFileSync(p);
+  if (!isText(p, raw)) return { raw, lf: raw, crlf: raw };
+  return { raw, lf: recode(raw, "\n"), crlf: recode(raw, "\r\n") };
+}
+
+/** The file's hash, line endings read as LF. len: 20 for code baselines, 16 for editor baselines. */
+export const hashFile = (p, len = 20) => digest(eolForms(p).lf, len);
+
+/**
+ * A baseline from a kit before line endings were ignored holds raw-byte hashes, so a CRLF file's
+ * entry would never equal its LF-read hash and every such file would look changed. An entry that is
+ * the raw or all-CRLF hash of a copy in any of dirs records that same content: it becomes that copy's
+ * hash. Any other entry is kept as it is.
+ */
+export function upgradeBaseline(base, dirs, len = 20) {
+  if (!base) return base;
+  const out = { ...base };
+  for (const [f, h] of Object.entries(base)) {
+    for (const d of dirs) {
+      const p = join(d, f);
+      if (!existsSync(p) || !statSync(p).isFile()) continue;
+      const forms = eolForms(p);
+      const now = digest(forms.lf, len);
+      if (h !== now && (h === digest(forms.raw, len) || h === digest(forms.crlf, len))) { out[f] = now; break; }
+    }
+  }
+  return out;
+}
 
 // Code files under dir: everything in the code folders except the editor-owned section groups.
 export function codeFilesIn(dir) {

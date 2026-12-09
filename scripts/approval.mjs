@@ -18,6 +18,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { eolForms } from "./theme-sync.mjs";
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const APPROVAL = join(ROOT, ".release-approval.json");
@@ -64,13 +65,23 @@ export function unknownLiveChanges(differing, known) {
   return differing.filter((f) => !known(f));
 }
 
-/** Whether these exact bytes have ever been committed in this repo. */
+/**
+ * Whether this content has ever been committed in this repo, line endings aside: a file committed
+ * with CRLF (from a Live Sync) comes back from the theme with LF once pushed, and is still the
+ * repo's own. Binary files must match byte for byte.
+ */
 export function inGitHistory(path, { cwd = ROOT } = {}) {
-  try {
-    const blob = execFileSync("git", ["hash-object", path], { cwd, encoding: "utf8" }).trim();
-    execFileSync("git", ["cat-file", "-e", blob], { cwd, stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
+  const committed = (args, input) => {
+    try {
+      const blob = execFileSync("git", ["hash-object", ...args], { cwd, encoding: "utf8", input, stdio: [input ? "pipe" : "ignore", "pipe", "ignore"] }).trim();
+      execFileSync("git", ["cat-file", "-e", blob], { cwd, stdio: "ignore" });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (committed([path])) return true;
+  let forms;
+  try { forms = eolForms(path); } catch { return false; }
+  return [forms.lf, forms.crlf].some((b) => !b.equals(forms.raw) && committed(["--stdin"], b));
 }

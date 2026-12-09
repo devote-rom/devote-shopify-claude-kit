@@ -8,6 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -53,8 +54,9 @@ function setup() {
   writeFileSync(join(bin, "shopify.cmd"), `@"${process.execPath}" "%~dp0node_modules\\@shopify\\cli\\bin\\run.js" %*\r\n`);
   const env = { ...process.env, FAKE_THEME: theme, PATH: bin + delimiter + (process.env.PATH ?? process.env.Path ?? "") };
   delete env.Path;
-  const pull = () => spawnSync(process.execPath, [join(repo, "scripts", "deploy.mjs"), "--store", "acme.myshopify.com", "--theme", "2", "--pull"], { cwd: repo, env, encoding: "utf8" });
-  return { dir, repo, theme, pull };
+  const deploy = (...a) => spawnSync(process.execPath, [join(repo, "scripts", "deploy.mjs"), "--store", "acme.myshopify.com", "--theme", "2", ...a], { cwd: repo, env, encoding: "utf8" });
+  const pull = () => deploy("--pull");
+  return { dir, repo, theme, pull, deploy };
 }
 
 test("first --pull keeps your changed code and puts the theme's copy in .theme-incoming/", () => {
@@ -101,5 +103,28 @@ test("with a record of the last sync, --pull still brings in what only the theme
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.equal(readFileSync(join(repo, "sections/a.liquid"), "utf8"), "v2 from someone else");
     assert.match(r.stdout, /Someone else changed/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// A Live Sync brought a CRLF file into the repo; the preview gives it back with LF after a push. An
+// older kit's baselines hold the raw CRLF hashes. Every deploy then copied the theme's LF copy into the
+// repo and said "Nothing was pushed", and restoring the file looped (Dec 2026).
+test("a file that differs from the theme only in line endings is not someone else's change", () => {
+  const { dir, repo, theme, deploy } = setup();
+  try {
+    const css = "a {\r\n  color: red;\r\n}\r\n", json = '{\r\n"sections": {}\r\n}\r\n';
+    const lf = (s) => s.replace(/\r\n/g, "\n");
+    const raw = (body, len) => createHash("sha256").update(body).digest("hex").slice(0, len);
+    put(repo, { "assets/pagefly.blog.css": css, "sections/a.liquid": "same", "templates/index.json": json });
+    put(theme, { "assets/pagefly.blog.css": lf(css), "sections/a.liquid": "same", "templates/index.json": lf(json) });
+    writeFileSync(join(repo, ".theme-baseline.json"), JSON.stringify({ 2: { "assets/pagefly.blog.css": raw(css, 20), "sections/a.liquid": raw("same", 20) } }));
+    writeFileSync(join(repo, ".editor-baseline.json"), JSON.stringify({ 2: { "templates/index.json": raw(json, 16) } }));
+    for (let i = 0; i < 2; i++) {
+      const r = deploy("--skip-walks");
+      assert.doesNotMatch(r.stdout, /Nothing was pushed|Someone else changed|edited in the editor|differ from the theme/, r.stdout + r.stderr);
+      assert.match(r.stdout, /Not deploying: .*review/i, "it got past both sync checks to the review stamp");
+      assert.equal(readFileSync(join(repo, "assets/pagefly.blog.css"), "utf8"), css, "the repo's copy is left as it is");
+      assert.equal(readFileSync(join(repo, "templates/index.json"), "utf8"), json);
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -35,7 +35,6 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { VISUAL_BASE, VISUAL_OUT, VISUAL_PENDING, clearQaPass, readVisualPending, writeQaPass } from "./qa-pass.mjs";
 import { pathList, stateAgeDays, stateIncomplete } from "./qa/page-list.mjs";
 import { THROTTLED_MESSAGE, throttled } from "./qa/pace.mjs";
-import { createHash } from "node:crypto";
 import { pushResult, themeList } from "./shopify-json.mjs";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -46,7 +45,7 @@ import { execCli, flag, flagValues, slashes, slashKeys, sleepSync } from "./plat
 import { checkStore } from "./dev-store.mjs";
 import { servesShopify, unlock as unlockStorefront, walkTarget } from "./qa/preview-session.mjs";
 import { codeHash, reviewStatus } from "./review-stamp.mjs";
-import { CODE_GLOBS, classify, codeFilesIn, hashFile } from "./theme-sync.mjs";
+import { CODE_GLOBS, classify, codeFilesIn, hashFile, upgradeBaseline } from "./theme-sync.mjs";
 import { lineChanges, smallNotRun, smallVerdict } from "./small-change.mjs";
 import { dataErrors, editorDiffers, mappingProof, metaobjectTemplatesIn, scopeChange, scopedNotes, scopedNotRun, scopedWalks, templatesOnlyIn } from "./scoped-change.mjs";
 import { readCatalogue } from "./qa/catalogue.mjs";
@@ -116,7 +115,8 @@ function pushChecked(args, opts = {}) {
     process.exit(1);
   }
 }
-const hash = (f) => createHash("sha256").update(readFileSync(f)).digest("hex").slice(0, 16);
+// Editor files, line endings read as LF (scripts/theme-sync.mjs), 16 characters as baselines have always held.
+const hash = (f) => hashFile(f, 16);
 // { theme: { file: hash } }, with every file key in forward slashes: a baseline a Windows deploy wrote
 // before 1.6.3 had "assets\x.woff" keys that matched nothing on a Mac. Rewritten that way on the next save.
 const readBaselines = (f) => Object.fromEntries(Object.entries(existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : {}).map(([t, m]) => [t, slashKeys(m)]));
@@ -173,6 +173,8 @@ const remoteCode = Object.fromEntries(codeFilesIn(codeRemoteDir).map((f) => [f, 
 if (!Object.keys(remoteCode).length) { console.log("Pulled no code from the theme, so it is not known what others changed. Stopping."); process.exit(1); }
 const localCode = Object.fromEntries(codeFilesIn(ROOT).map((f) => [f, hashFile(join(ROOT, f))]));
 const allCodeBase = readBaselines(CODE_BASELINE);
+// A baseline an older kit wrote holds raw-byte hashes: read each entry the way files are hashed now.
+if (allCodeBase[THEME]) allCodeBase[THEME] = upgradeBaseline(allCodeBase[THEME], [codeRemoteDir, ROOT]);
 const saveCodeBase = (b) => { allCodeBase[THEME] = b; writeFileSync(CODE_BASELINE, JSON.stringify(allCodeBase, null, 2) + "\n"); };
 const HAD_CODE_BASE = Boolean(allCodeBase[THEME]);
 const sync = classify(allCodeBase[THEME] || null, remoteCode, localCode);
@@ -221,7 +223,7 @@ run(["theme", "pull", "--store", STORE, "--theme", THEME, "--path", remote, ...o
 const remoteFiles = list(remote);
 if (!remoteFiles.length) { console.log("Pulled nothing from the theme, so nothing is known about the editor. Stopping."); process.exit(1); }
 const remoteHashes = Object.fromEntries(remoteFiles.map((f) => [f, hash(join(remote, f))]));
-const baseline = readBaselines(BASELINE)[THEME] || null;
+const baseline = upgradeBaseline(readBaselines(BASELINE)[THEME] || null, [remote, ROOT], 16);
 
 // With a baseline, a file the theme changed since then was edited in the editor. Without one, only a
 // file the repo lacks is safe to bring in; the theme's copy of a file the repo has goes to
