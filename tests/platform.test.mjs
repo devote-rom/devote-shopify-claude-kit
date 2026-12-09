@@ -10,7 +10,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { kitOwns } from "../scripts/kit-files.mjs";
-import { command, isMain, repoPath, slashKeys, which } from "../scripts/platform.mjs";
+import { command, gitBashPath, isMain, repoPath, slashKeys, which } from "../scripts/platform.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const slash = (p) => p.replace(/\\/g, "/").toLowerCase(); // Windows paths ignore case
@@ -46,6 +46,21 @@ test("isMain is true only for the file that was run", () => {
   assert.equal(isMain(import.meta.url, fileURLToPath(import.meta.url)), true);
   assert.equal(isMain(import.meta.url, join(ROOT, "scripts", "deploy.mjs")), false);
   assert.equal(isMain(import.meta.url, ""), false);
+});
+
+// One reading of Git Bash's drive paths for every hook and script that takes a folder from a command
+// (8 Dec 2026: the no-kit hook read `cd "/d/x"` as D:\d\x).
+test("a Git Bash drive path is read as that drive on Windows only", () => {
+  for (const [bash, win] of [["/d/Devote Digital/x", "D:/Devote Digital/x"], ["/D/x", "D:/x"], ["/c", "C:/"], ["/c/", "C:/"]])
+    assert.equal(gitBashPath(bash, "win32"), win, bash);
+  for (const p of ["/dev/null", "/tmp/x", "./d/x", "d/x", "D:/x", "C:\\x", "//server/share", "~/x"])
+    assert.equal(gitBashPath(p, "win32"), p, p);
+  for (const platform of ["darwin", "linux"]) assert.equal(gitBashPath("/d/Devote Digital/x", platform), "/d/Devote Digital/x");
+});
+
+test("isMain reads the Git Bash form of the script's path on Windows", { skip: process.platform !== "win32" }, () => {
+  const self = fileURLToPath(import.meta.url).replace(/\\/g, "/").replace(/^([A-Za-z]):/, (_, d) => `/${d.toLowerCase()}`);
+  assert.equal(isMain(import.meta.url, self, "win32"), true);
 });
 
 test("repo paths are relative with forward slashes on both platforms", () => {
@@ -84,6 +99,7 @@ test("no script starts a command or checks how it was run in a Mac-only way", ()
     [/exec(?:File)?Sync\(\s*["'](?:shopify|npm|npx|sleep)["']/, "use execCli or sleepSync from scripts/platform.mjs"],
     [/["']\/usr\/bin\/env["']/, "use haveCli from scripts/platform.mjs"],
     [/process\.argv\[1\]\s*(?:===|&&)|===\s*process\.argv\[1\]|file:\/\/\$\{process\.argv\[1\]\}|pathToFileURL\(process\.argv\[1\]/, "use isMain(import.meta.url) from scripts/platform.mjs"],
+    [/\^\\\/\(\[(?:A-Za-z|a-zA-Z|a-z|A-Z)\]\)/, "read Git Bash drive paths (/d/x) with gitBashPath from scripts/platform.mjs"],
   ];
   const problems = [];
   for (const f of files) {

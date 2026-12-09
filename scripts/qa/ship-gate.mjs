@@ -51,7 +51,7 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, isAbsolute, join, relative, resolve, sep as pathSep } from "node:path";
 import { checkStore, storesInCommand } from "../dev-store.mjs";
-import { isMain } from "../platform.mjs";
+import { gitBashPath, isMain } from "../platform.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -206,14 +206,12 @@ function shellWords(text) {
   return words;
 }
 
-/** A Git Bash drive path (/c/x) read as C:/x on Windows; any other path as it is. */
-const nativePath = (path) => (process.platform === "win32" ? path.replace(/^\/([A-Za-z])(?=\/|$)/, "$1:") : path);
 const lowerOnWindows = (s) => (process.platform === "win32" ? s.toLowerCase() : s);
 
 /** An existing directory's real path, or null. A relative path needs a known starting folder. */
 function realDir(path, from) {
   if (path === null) return null;
-  const native = nativePath(path);
+  const native = gitBashPath(path);
   if (!isAbsolute(native) && from === null) return null;
   try {
     const real = realpathSync.native(from === null ? native : resolve(from, native));
@@ -243,7 +241,7 @@ const isOutputFilter = ([cmd, ...args]) => (cmd === "tail" || cmd === "head") &&
  */
 function plainDir(word, from, viaCd) {
   if (!word || word.startsWith("-")) return null;
-  if (viaCd && !isAbsolute(nativePath(word)) && !/^\.\.?(?:[\\/]|$)/.test(word)) return null;
+  if (viaCd && !isAbsolute(gitBashPath(word)) && !/^\.\.?(?:[\\/]|$)/.test(word)) return null;
   return realDir(word, from);
 }
 
@@ -338,7 +336,7 @@ function remoteKey(value, base) {
   if (url && url[1].toLowerCase() !== "file") return tidy(url[2], url[3] ?? "");
   const scp = !/^[A-Za-z]:[\\/]/.test(v) && v.match(/^(?:[^@/:]+@)?([^/:]+):(?!\/\/)(.*)$/);
   if (scp) return tidy(scp[1], scp[2]);
-  const local = resolve(base, nativePath(v.replace(/^file:\/\//i, "")));
+  const local = resolve(base, gitBashPath(v.replace(/^file:\/\//i, "")));
   const real = realDir(local, null);
   return `path:${lowerOnWindows((real && commonGitDir(real)) || real || local)}`;
 }
