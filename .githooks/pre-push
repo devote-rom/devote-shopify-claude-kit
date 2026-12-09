@@ -6,4 +6,5 @@ v() { git show "$1:.claude-plugin/plugin.json" 2>/dev/null | node -e 'let s="";p
 [ "$(v origin/main)" != "$(v HEAD)" ] && exit 0
 git diff --quiet origin/main HEAD -- . ':!START-HERE.md' ':!INSTALL.md' ':!CLAUDE.md' && exit 0
 echo "Kit files changed but plugin.json is still version $(v HEAD). Nobody gets this until the version is bumped."
+echo "Before bumping it, run node scripts/release-sweep.mjs and look at every new finding it lists."
 exit 0
