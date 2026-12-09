@@ -29,7 +29,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isMain } from "../platform.mjs";
+import { isMain, oneFlagOrStop } from "../platform.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const BASE = join(ROOT, "scripts", "qa", "hard-coded-text-baseline.json");
@@ -258,8 +258,7 @@ function main() {
   let base;
   try {
     if (args.includes("--write-baseline")) {
-      const fromIdx = args.indexOf("--from");
-      const ref = fromIdx >= 0 ? args[fromIdx + 1] : firstCommit();
+      const ref = args.includes("--from") ? oneFlagOrStop("--from", args) : firstCommit();
       base = baselineFrom(ref, files);
       writeFileSync(BASE, JSON.stringify({ from: base.from, note: "Hard-coded text the theme had when it was first pulled. Written from that commit, never from the working copy.", files: base.files }, null, 2) + "\n");
       console.log(`  wrote ${BASE} from ${base.from.slice(0, 7)}. Commit it.`);

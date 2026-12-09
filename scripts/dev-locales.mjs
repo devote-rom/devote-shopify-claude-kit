@@ -14,7 +14,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deployTarget, ROOT } from "./approval.mjs";
-import { execCli, flag, isMain } from "./platform.mjs";
+import { execCli, isMain, oneFlag } from "./platform.mjs";
 import { pushResult, themeList } from "./shopify-json.mjs";
 
 const NOTHING = "Nothing was pushed.";
@@ -44,9 +44,10 @@ export function devThemeVerdict(listOutput, theme, store = "the store") {
 
 /** Runs the command; returns the exit code. exec and log are injectable for the tests. */
 export function devLocales({ argv = process.argv, root = ROOT, exec = execCli, log = console.log } = {}) {
-  const theme = flag("--theme", argv);
+  let theme, storeFlag;
+  try { theme = oneFlag("--theme", argv); storeFlag = oneFlag("--store", argv); } catch (e) { log(`${e.message} ${NOTHING}`); return 1; }
   if (!theme || !/^\d+$/.test(theme)) { log(`Say which development theme: npm run dev:locales -- --theme <id> (shopify theme dev prints it). ${NOTHING}`); return 1; }
-  const store = flag("--store", argv) || deployTarget({ root }).store;
+  const store = storeFlag || deployTarget({ root }).store;
   if (!store) { log(`No store: package.json's deploy script has no --store, and none was given with --store. ${NOTHING}`); return 1; }
 
   let list;

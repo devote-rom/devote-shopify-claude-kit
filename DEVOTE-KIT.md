@@ -107,7 +107,7 @@ A report never rests on a `--skip-walks` deploy.
 
 A copy fix, or a few lines in one section, snippet or block live already runs, does not need every
 walk on every page. `npm run deploy -- --small --page /products/<handle>` (up to three pages, comma
-separated) pushes to the brand's usual preview theme, then runs the visual walk (390, 768, 1024 and
+separated, or `--page` repeated) pushes to the brand's usual preview theme, then runs the visual walk (390, 768, 1024 and
 1440px) and the accessibility walk (390 and 1440px) on those pages only. It takes 5 to 10 minutes
 instead of about an hour, stays inside Shopify's rate limit and uses no new theme slot.
 

@@ -34,7 +34,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { onPasswordPage } from "./preview-session.mjs";
-import { execCli, flag, isMain, slashes } from "../platform.mjs";
+import { execCli, isMain, oneFlagOrStop, slashes } from "../platform.mjs";
 import { executeData, themeList } from "../shopify-json.mjs";
 import { CATALOGUE_THROTTLED_MESSAGE, pacedFetch, THROTTLED_MESSAGE } from "./pace.mjs";
 import { AUTH_COMMAND, catalogueNote, readCatalogue } from "./catalogue.mjs";
@@ -415,7 +415,7 @@ function target() {
 }
 
 async function main() {
-  const arg = (n) => flag(n);
+  const arg = (n) => oneFlagOrStop(n);
   const t = target();
   const store = arg("--store") || process.env.SHOPIFY_STORE || t.store;
   const preview = arg("--theme") || process.env.THEME_ID || t.theme;

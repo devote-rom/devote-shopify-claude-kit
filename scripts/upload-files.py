@@ -97,6 +97,10 @@ def main():
     ap.add_argument("--alts", help="JSON map of basename to alt text", default="{}")
     ap.add_argument("files", nargs="+")
     a = ap.parse_args()
+    for name in ("--store", "--alts"):
+        given = [x for x in sys.argv[1:] if x == name or x.startswith(name + "=")]
+        if len(given) > 1:
+            sys.exit(f"{name} was given {len(given)} times, but it takes one value. Give it once. Nothing was uploaded.")
     alts = json.loads(a.alts)
     bad = 0
     for f in a.files:

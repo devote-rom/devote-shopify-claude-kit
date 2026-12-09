@@ -8,15 +8,14 @@
 //   node scripts/kit-suggest.mjs --lesson "..." --rule "..." --happened "..."
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { flag } from "./platform.mjs";
+import { oneFlagOrStop } from "./platform.mjs";
 import { fileURLToPath } from "node:url";
 
 const FORM = "https://docs.google.com/forms/d/e/1FAIpQLSfgTYp6be_ahb0W8Hzbn3hxZmq_bxBSnbNJ-a9jN2l_bbXUbg/formResponse";
 const FIELDS = { lesson: "entry.867450419", rule: "entry.456012717", happened: "entry.1868132", brand: "entry.254203459", version: "entry.847451385" };
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const arg = (n) => flag(n);
-const lesson = arg("--lesson"), rule = arg("--rule"), happened = arg("--happened");
+const lesson = oneFlagOrStop("--lesson"), rule = oneFlagOrStop("--rule"), happened = oneFlagOrStop("--happened");
 if (!lesson || !rule || !happened) {
   console.log('Usage: node scripts/kit-suggest.mjs --lesson "what was learnt" --rule "the rule or check that would stop it" --happened "what went wrong"');
   process.exit(1);

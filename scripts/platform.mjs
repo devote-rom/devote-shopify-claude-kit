@@ -93,6 +93,22 @@ export function flag(name, argv = process.argv) {
 }
 /** Every different value a flag was given, so a script can say which one it used. */
 export const flagValues = (name, argv = process.argv) => [...new Set(argv.flatMap((a, i) => (a === name && i + 1 < argv.length ? [argv[i + 1]] : [])))];
+/**
+ * A flag that may name several things, from every copy, each split on commas: `--json a --json b,c`
+ * is a, b and c. 9 Dec 2026: deploy read only the last --json, pushed one template of three and
+ * still said it was done.
+ */
+export const flagList = (name, argv = process.argv) => [...new Set(flagValues(name, argv).flatMap((v) => v.split(",")).map((v) => v.trim()).filter(Boolean))];
+/** A flag that names one thing. Two different values throw, rather than one being used quietly. */
+export function oneFlag(name, argv = process.argv) {
+  const all = flagValues(name, argv);
+  if (all.length > 1) throw new Error(`${name} was given ${all.length} times (${all.join(", ")}), but it takes one value. Give it once.`);
+  return all[0] ?? null;
+}
+/** oneFlag for a command: a repeat prints why and exits 1 before anything is done. */
+export function oneFlagOrStop(name, argv = process.argv) {
+  try { return oneFlag(name, argv); } catch (e) { console.log(`${e.message} Stopping.`); process.exit(1); }
+}
 
 export const slashes = (p) => String(p).replace(/\\/g, "/");
 export function repoPath(root, p, platform = process.platform) {
