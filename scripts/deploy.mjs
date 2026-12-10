@@ -7,6 +7,8 @@
 //   npm run deploy                   # QA, push code, then carry-over, forms, SEO, accessibility, widths, browsers, visual,
 //                                    # live comparison, journeys and speed on the preview
 //   npm run deploy -- --skip-walks   # while iterating: no SEO or speed, and it says so (not for handover)
+//   npm run deploy -- --recheck-all  # every page walk on every page: ignores design/check-ledger.json, which
+//                                    # otherwise skips pages unchanged since they passed (scripts/check-ledger.mjs)
 //   npm run deploy -- --small --page /products/x   # fast lane for a small change: checks that one page
 //                                    # only, and the QA pass says what did not run (scripts/small-change.mjs)
 //   npm run deploy -- --scoped       # middle lane: only the walks the change can affect, on the pages
@@ -50,6 +52,7 @@ import { CODE_GLOBS, classify, codeFilesIn, hashFile, upgradeBaseline } from "./
 import { lineChanges, smallNotRun, smallVerdict } from "./small-change.mjs";
 import { dataErrors, editorDiffers, mappingProof, metaobjectTemplatesIn, scopeChange, scopedNotes, scopedNotRun, scopedWalks, templatesOnlyIn } from "./scoped-change.mjs";
 import { readCatalogue } from "./qa/catalogue.mjs";
+import { openLedger } from "./check-ledger.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const STORE = flag("--store") || process.env.SHOPIFY_STORE;
@@ -72,6 +75,7 @@ const SKIP_WALKS = process.argv.includes("--skip-walks");
 const FIRST_SYNC = process.argv.includes("--first-sync");
 const SMALL = process.argv.includes("--small");
 const SCOPED = process.argv.includes("--scoped");
+const RECHECK_ALL = process.argv.includes("--recheck-all");
 if (SCOPED && (SMALL || SKIP_WALKS || PULL_ONLY || WITH_JSON)) { console.log("--scoped cannot go with --small, --skip-walks, --pull or --with-json: it picks its own pages, template and settings JSON can change any page, and it is a real check. Stopping."); process.exit(1); }
 const PAGES = [...new Set(flagList("--page").flatMap((p) => pathList(p, "--page")).map((p) => (p.startsWith("/") ? p : `/${p}`)))];
 for (const [n, v] of [["--json", ONLY_JSON || []], ["--page", flagList("--page")]]) {
@@ -447,6 +451,8 @@ if (LANE_PAGES) {
   const accepted = (s) => existsSync(join(VISUAL_BASE, `${s}.png`)) && existsSync(join(VISUAL_OUT, `${s}.png`)) && hashFile(join(VISUAL_BASE, `${s}.png`)) === hashFile(join(VISUAL_OUT, `${s}.png`));
   PREVIOUS_PENDING = readVisualPending().filter((s) => !accepted(s));
 }
+const ledger = LANE_PAGES ? null : openLedger({ root: ROOT, store: STORE, theme: THEME, liveTheme: PRELAUNCH ? null : liveIds[0], recheckAll: RECHECK_ALL, codeChanged: codeHash() !== PUSHED_HASH, env: { ...process.env, ...walkEnv } });
+for (const n of ledger?.notes || []) console.log(`\n${n}`);
 for (const [label, script, env] of SMALL ? [
   ["visual", "scripts/qa/visual-walk.mjs", { PREVIEW_URL, VISUAL_PAGES: ONLY }],
   ["accessibility", "scripts/qa/a11y-walk.mjs", { PREVIEW_URL, A11Y_PAGES: ONLY }],
@@ -468,8 +474,12 @@ for (const [label, script, env] of SMALL ? [
 ]) {
   // A store limiting this computer: stop here rather than hammer it with the walks left
   if (throttled()) { failedWalks.push(`${label} (not run: ${THROTTLED_MESSAGE})`); continue; }
+  const plan = ledger?.plan(script, label, env);
+  if (plan?.none) { console.log(`\n${plan.lines.join("\n")}`); continue; }
   console.log(`\n${label} check on ${PREVIEW_URL}`);
-  const r = spawnSync(process.execPath, [join(ROOT, script)], { cwd: ROOT, stdio: "inherit", env: { ...process.env, ...walkEnv, ...env } });
+  for (const l of plan?.lines || []) console.log(l);
+  const r = spawnSync(process.execPath, [join(ROOT, script)], { cwd: ROOT, stdio: "inherit", env: { ...process.env, ...walkEnv, ...env, ...plan?.env } });
+  ledger?.record(plan, r.status);
   // the visual walk's 2 means pictures changed for a person to look at, not a broken build
   if (LANE_PAGES && label === "visual" && PREVIOUS_PENDING.length) {
     const shots = [...new Set([...readVisualPending(), ...PREVIOUS_PENDING])].sort();
@@ -481,6 +491,7 @@ for (const [label, script, env] of SMALL ? [
 }
 if (failedWalks.length) {
   console.log(`\nPushed to the ${TARGET_IS_LIVE ? "development store's live theme" : "preview"}, but ${failedWalks.join(" and ")} failed. Not ready to hand over: fix it, deploy again, then reflect (DEVOTE-KIT.md, "Reflect after every deploy").`);
+  for (const l of ledger?.summary() || []) console.log(l);
   process.exit(1);
 }
 if (process.env.SKIP_QA === "1") {
@@ -490,7 +501,7 @@ if (process.env.SKIP_QA === "1") {
 let commit = null;
 try { commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch {}
 const lane = SMALL ? { lane: "small", pages: PAGES } : SCOPE ? { lane: "scoped", pages: SCOPE.pages.all, templates: SCOPE.templates, dataOnly: SCOPE.dataOnly, notes: scopedNotes(SCOPE) } : {};
-writeQaPass({ codeHash: PUSHED_HASH, store: STORE, theme: THEME, commit, visualPending: readVisualPending(), notRun, ...lane });
+writeQaPass({ codeHash: PUSHED_HASH, store: STORE, theme: THEME, commit, visualPending: readVisualPending(), notRun, ...lane, ...(ledger?.skipped.length ? { skipped: ledger.skipped } : {}) });
 if (SMALL) {
   console.log(`\nPushed to the ${TARGET_IS_LIVE ? "development store's live theme" : "preview"} by the fast lane. QA, code review, security review, and visual and accessibility on ${PAGES.join(", ")} passed.`);
   console.log(`NOT CHECKED: ${notRun.join(", ")}. Say so in the handover.`);
@@ -505,6 +516,7 @@ if (SCOPE) {
   if (visualToLook) console.log(`${visualToLook} picture(s) changed or are new (parity/visual/pending.json). The person approving looks at each one.`);
   process.exit(0);
 }
-console.log(`\nPushed to the ${TARGET_IS_LIVE ? "development store's live theme" : "preview"}. QA, code review, security review, carry-over, forms, SEO, accessibility, widths, Safari, Firefox and phones, visual${PRELAUNCH ? "" : ", live comparison, journeys"} and speed all passed.`);
+console.log(`\nPushed to the ${TARGET_IS_LIVE ? "development store's live theme" : "preview"}. QA, code review, security review, carry-over, forms, SEO, accessibility, widths, Safari, Firefox and phones, visual${PRELAUNCH ? "" : ", live comparison, journeys"} and speed ${ledger?.skipped.length ? "passed on every page they ran on" : "all passed"}.`);
+for (const l of ledger?.summary() || []) console.log(l);
 if (notRun.length) console.log(`NOT CHECKED: ${notRun.join(", ")}${PRELAUNCH ? " (the live address still serves the old site)" : ""}. Say so in the handover.`);
 if (visualToLook) console.log(`${visualToLook} picture(s) changed or are new (parity/visual/pending.json). The person approving looks at each one; npm run approve asks them to confirm it.`);

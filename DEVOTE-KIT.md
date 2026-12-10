@@ -177,6 +177,54 @@ The QA pass lists every walk and page left out, approve prints that list, and ap
 refuse anything without a pass for this exact code, as with the fast lane. The handover says what was
 not checked.
 
+### The check ledger: a full deploy skips what already passed
+
+A full deploy used to run every walk on every page, even when the task touched one section and the
+other pages had passed the same checks the day before. A release of one new page took far longer than
+it should have (Rom, 10 Dec 2026). Now each page walk skips the pages that have not changed since it
+last passed on them (`scripts/check-ledger.mjs`).
+
+1. **What is recorded.** When a walk passes on a page, deploy writes it to `design/check-ledger.json`:
+   the walk, the page, when, the theme it ran on, and the hash of every theme file the page depends
+   on. Line endings do not count. Commit the file. Only deploy writes it: the ship gate refuses a hand
+   edit (rule 6). Delete it to check every page again.
+2. **What a page depends on.** Its own files: its template (from the path, a `?view=` suffix, or every
+   template of its kind when the page could be assigned any of them), the sections and blocks the
+   template lists, the snippets they render and the assets they load, all the way down. And the shared
+   files: `layout/`, the section groups, theme settings, everything those load, any file no template
+   reaches, and anything a script can fetch from any page: an alternate template drawn with another
+   layout or none (a quick view, a data view), any alternate of a kind nothing is assigned to (cart,
+   search), and a section a script names for the Section Rendering API. A page whose template cannot
+   be told depends on everything. A script that fetches a section by an id it builds at run time is
+   not seen.
+3. **What runs.** Each walk runs only on the pages with a changed file or no pass on record, and lists
+   every other page as `SKIPPED (unchanged since <walk> pass on <date>, theme <id>)`. A change to a
+   shared file reruns every page. A walk with nothing to run prints that every page was skipped and
+   why; it never prints as a pass. The QA pass lists the skipped pages, and approve prints them.
+4. **Locales.** A change that only adds text keys reruns the pages that print one of them. A changed
+   or removed value reruns every page, and so does a locale change this computer cannot compare (the
+   copy from the last pass is kept in `parity/ledger/`, which is not committed).
+5. **Never skipped.** Carry-over, forms and journeys, which are not page walks. SEO runs on all its
+   pages or none, because it compares pages with each other. Live comparison and speed also key on
+   live's copies of the same files, so a release to live reruns them; before launch they always run.
+   A pass is not used when it is 7 or more days old, from another store, from before launch, from
+   another address (myshopify.com or the real domain), or from another version of the walk, its
+   settings files (`design/a11y.json`, `design/visual.json` and the like) or its tools. The visual
+   walk also keys on this computer's approved screenshots, and checks a page again while it has
+   pictures waiting for a person. A deploy with a `*_TRY_CSS` or `*_TRY_JS` variable set does not use
+   the ledger at all.
+6. **What it cannot see.** Only theme files are hashed. A change in the store's content (a product
+   sold out, a menu link, a page's text, an app's settings) does not rerun a page; the 7-day limit is
+   the only guard. Warnings (SEO, moderate accessibility problems) are printed only when a page runs,
+   so a skipped page's warnings are in the deploy that last checked it. When the content changed in
+   a way the walks would see, run `npm run deploy -- --recheck-all`.
+7. **A merge conflict** in `design/check-ledger.json`: take either side
+   (`git checkout --ours design/check-ledger.json`). A file that cannot be read is treated as empty,
+   so the worst a stale side costs is a recheck.
+
+`npm run deploy -- --recheck-all` ignores the ledger and runs every walk on every page, and records the
+passes again. `--skip-walks`, `--small` and `--scoped` do not read or write it.
+
 ## Forms keep their destination
 
 A form is judged by where its entries go, never by how it looks. Every form on the live site (an
@@ -345,6 +393,7 @@ npm run journeys                      # menus, phone drawer, search, filters, va
 npm run pages                         # find sold-out, sale, many-variant and long-title products, an empty collection; writes design/state-pages.json
 npm run deploy                        # the only push to the preview: QA, push, checks, then the review link
 npm run deploy -- --skip-walks        # while matching the design; never the deploy before a report
+npm run deploy -- --recheck-all       # every walk on every page, ignoring design/check-ledger.json
 npm run deploy -- --small --page /x   # fast lane: a copy fix or a few lines in one file, checks that page only
 npm run deploy -- --scoped            # middle lane: the walks a change can affect, on the pages that render it
 shopify theme pull --live             # Live Sync: allowed when the theme folders have nothing uncommitted
