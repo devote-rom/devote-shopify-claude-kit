@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { APPROVAL, ROOT, deployTarget, reviewLink } from "./approval.mjs";
 import { execCli, oneFlagOrStop } from "./platform.mjs";
-import { codeHash } from "./review-stamp.mjs";
+import { codeHash, codeHashes } from "./review-stamp.mjs";
 import { acceptVisual, qaPassVerdict, readQaPass } from "./qa-pass.mjs";
 import { CODE_GLOBS, codeFilesIn, hashFile } from "./theme-sync.mjs";
 
@@ -26,7 +26,7 @@ if (!target.store || !target.theme) { console.log("package.json's deploy script 
 
 // Only work that passed every check can be approved (scripts/qa-pass.mjs).
 const pass = readQaPass();
-const qa = qaPassVerdict(pass, { codeHash: codeHash(), store: target.store, theme: target.theme });
+const qa = qaPassVerdict(pass, { codeHash: codeHashes(), store: target.store, theme: target.theme });
 if (!qa.ok) { console.log(`Not approved: ${qa.why}.`); process.exit(1); }
 if (pass.notRun?.length) console.log(`Not checked by the walks on this deploy: ${pass.notRun.join(", ")}. Check those by hand on the review link.`);
 // Pictures that changed since the last baseline: the approver says they looked at each one.

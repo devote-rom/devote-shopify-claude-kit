@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const KIT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -56,7 +56,7 @@ function setup() {
   delete env.Path;
   const deploy = (...a) => spawnSync(process.execPath, [join(repo, "scripts", "deploy.mjs"), "--store", "acme.myshopify.com", "--theme", "2", ...a], { cwd: repo, env, encoding: "utf8" });
   const pull = () => deploy("--pull");
-  return { dir, repo, theme, pull, deploy };
+  return { dir, repo, theme, env, pull, deploy };
 }
 
 test("first --pull keeps your changed code and puts the theme's copy in .theme-incoming/", () => {
@@ -125,6 +125,27 @@ test("a file that differs from the theme only in line endings is not someone els
       assert.match(r.stdout, /Not deploying: .*review/i, "it got past both sync checks to the review stamp");
       assert.equal(readFileSync(join(repo, "assets/pagefly.blog.css"), "utf8"), css, "the repo's copy is left as it is");
       assert.equal(readFileSync(join(repo, "templates/index.json"), "utf8"), json);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a CRLF snippet the theme holds as LF with no final newline neither loops nor voids its review", () => {
+  const { dir, repo, theme, env, deploy } = setup();
+  try {
+    const crlf = "{% form %}\r\n  {{ x }}\r\n{% endform %}\r\n", lf = "{% form %}\n  {{ x }}\n{% endform %}";
+    const raw = (body) => createHash("sha256").update(body).digest("hex").slice(0, 20);
+    put(theme, { "snippets/product__form.liquid": lf, "templates/index.json": "{}" });
+    put(repo, { "snippets/product__form.liquid": lf, "templates/index.json": "{}" });
+    const codeHash = spawnSync(process.execPath, ["--input-type=module", "-e", `import { codeHash } from ${JSON.stringify(pathToFileURL(join(repo, "scripts", "review-stamp.mjs")).href)}; console.log(codeHash())`], { cwd: repo, encoding: "utf8" }).stdout.trim();
+    writeFileSync(join(repo, ".review-stamp.json"), JSON.stringify({ hash: codeHash, at: "t", code: "c.md", security: "s.md" }));
+    put(repo, { "snippets/product__form.liquid": crlf });
+    writeFileSync(join(repo, ".theme-baseline.json"), JSON.stringify({ 2: { "snippets/product__form.liquid": raw(crlf) } }));
+    env.SKIP_QA = "1";
+    for (let i = 0; i < 2; i++) {
+      const r = deploy("--skip-walks");
+      assert.doesNotMatch(r.stdout, /Nothing was pushed|Someone else changed|code changed since the last review/, r.stdout + r.stderr);
+      assert.match(r.stdout, /QA SKIPPED/, "it got past both sync checks and the review stamp");
+      assert.equal(readFileSync(join(repo, "snippets/product__form.liquid"), "utf8"), crlf, "the repo's copy is left as it is");
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

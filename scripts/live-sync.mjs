@@ -10,11 +10,12 @@
 // Refuses while the theme folders have uncommitted changes. A file live no longer has is listed, never
 // deleted, and a file git ignores is never written over, because git could not bring it back.
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execCli, isMain, oneFlagOrStop, slashes } from "./platform.mjs";
+import { hashFile } from "./theme-sync.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const THEME_DIRS = ["assets", "blocks", "config", "layout", "locales", "sections", "snippets", "templates"];
@@ -54,8 +55,7 @@ function main() {
     execCli("shopify", ["theme", "pull", "--store", store, "--live", "--path", dir], { stdio: ["ignore", "ignore", "inherit"] });
     const live = themeFiles(dir);
     if (!live.includes("layout/theme.liquid")) { console.log("The pull from live brought no layout/theme.liquid, so it is not the whole theme. Nothing changed."); process.exit(1); }
-    const text = (f) => readFileSync(f).toString("latin1").replace(/\r\n/g, "\n");
-    const { added, replaced, left, notOnLive } = syncPlan(live, themeFiles(ROOT), (f) => text(join(dir, f)) === text(join(ROOT, f)), ignored);
+    const { added, replaced, left, notOnLive } = syncPlan(live, themeFiles(ROOT), (f) => hashFile(join(dir, f)) === hashFile(join(ROOT, f)), ignored);
     const take = [...added, ...replaced];
     for (const f of take) { mkdirSync(dirname(join(ROOT, f)), { recursive: true }); cpSync(join(dir, f), join(ROOT, f)); }
     if (!take.length && !left.length) console.log("The repo already matches live.");
