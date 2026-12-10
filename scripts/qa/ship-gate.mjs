@@ -21,7 +21,8 @@
 //
 //   4. PUSH: git push must pass "npm run qa" first. A gate, not a block: pushing
 //      is Claude's to do, it just has to be green. Bypass: SKIP_QA=1, in front of the
-//      push (SKIP_QA=1 git push) or in the environment. A push in another repo is that repo's
+//      push (SKIP_QA=1 git push), exported before it (export SKIP_QA=1 && git push) or in
+//      the environment. A push in another repo is that repo's
 //      to gate, but only when the command is nothing but plain cd and git steps (a git step's
 //      output may go through 2>&1 and | tail or | head) and the repo shares neither the
 //      project's .git folder nor any of its remotes.
@@ -118,23 +119,56 @@ export function withoutQuotedText(command) {
 }
 
 // Quotes and heredoc bodies are dropped only when no shell is invoked: a shell runs what they hold.
+const pushText = (command) => (SHELL_INVOKED.test(command) ? command : withoutQuotedText(withoutHeredocBodies(command)));
+
 function pushSteps(command) {
-  const cmd = SHELL_INVOKED.test(command) ? command : withoutQuotedText(withoutHeredocBodies(command));
-  return steps(cmd).map((s) => s.match(PUSH_STEP)).filter(Boolean);
+  return steps(pushText(command)).map((s) => s.match(PUSH_STEP)).filter(Boolean);
 }
 
 export function isGitPush(command) {
   return pushSteps(command).length > 0;
 }
 
+const EXPORTS_SKIP_QA = /^\s*export\s+SKIP_QA=1\s*$/;
+const SAME_SHELL = new Set(["&&", ";", "\n"]);
+// Another SKIP_QA, sudo or an env option (-i, -u) between SKIP_QA=1 and git can drop or change it.
+const DROPS_SKIP_QA = /SKIP_QA|\bsudo\b|\benv\s+-/;
+const CARRIES_SKIP_QA = new RegExp(String.raw`(?:^|\s)SKIP_QA=1\s(?![^]*(?:${DROPS_SKIP_QA.source}))`);
+
+/** Whether step i is export SKIP_QA=1 on its own between &&, ; or newlines: not piped, backgrounded or substituted. */
+const exportsSkipQa = (parts, i) =>
+  EXPORTS_SKIP_QA.test(parts[i]) && (i === 0 || SAME_SHELL.has(parts[i - 1])) && SAME_SHELL.has(parts[i + 1]);
+
 /**
- * Whether every push in the command carries SKIP_QA=1 in front of it (SKIP_QA=1 git push), the
- * bypass the deny message offers. Until 1.10.2 a prefixed push was not read as a push at all;
- * once it was, the gate only looked at its own environment, which Claude cannot set.
+ * Whether every push in the command carries SKIP_QA=1, the bypass the deny message offers: in front
+ * of it (SKIP_QA=1 git push), or exported by an earlier step (export SKIP_QA=1 && git push). Until
+ * 1.10.2 a prefixed push was not read as a push at all; once it was, the gate only looked at its own
+ * environment, which Claude cannot set. An export reached through && holds only along unbroken &&:
+ * a failed step before it skips it, and a ; or || after that still runs the push. It ends at a later
+ * step naming SKIP_QA, is not read when a shell is invoked (quoted text may be what runs), and does
+ * not reach a push through sudo or env -i or -u.
  */
 export function skipsQa(command) {
-  const pushes = pushSteps(command);
-  return pushes.length > 0 && pushes.every((m) => /(?:^|\s)SKIP_QA=1\s/.test(` ${m[1]}`));
+  const parts = stepsAndBreaks(pushText(command));
+  const readsExports = !SHELL_INVOKED.test(command);
+  let exported = false;
+  let onlyAlongAnd = false;
+  let pushes = 0;
+  for (let i = 0; i < parts.length; i += 2) {
+    if (onlyAlongAnd && parts[i - 1] !== "&&") exported = false;
+    const push = parts[i].match(PUSH_STEP);
+    if (!push) {
+      if (parts[i].includes("SKIP_QA")) {
+        exported = readsExports && exportsSkipQa(parts, i);
+        onlyAlongAnd = parts[i - 1] === "&&";
+      }
+      continue;
+    }
+    pushes++;
+    const inherited = exported && !DROPS_SKIP_QA.test(push[1]);
+    if (!CARRIES_SKIP_QA.test(` ${push[1]}`) && !inherited) return false;
+  }
+  return pushes > 0;
 }
 
 /** Steps split at control operators outside quotes, each with the operator that led into it. */
@@ -448,7 +482,10 @@ function stepGoesLive(step, root) {
 // A backslash at the end of a line continues the command, so join those first: otherwise a flag on
 // the next line is a step of its own and the short-flag check never sees it with its push.
 const joinContinuations = (cmd) => cmd.replace(/(?<!\\)((?:\\\\)*)\\\r?\n/g, "$1 ");
-const steps = (cmd) => joinContinuations(cmd).split(/&&|\|\||[;&|\n`]|\$\(/);
+const STEP_BREAK = /&&|\|\||[;&|\n`]|\$\(/;
+const steps = (cmd) => joinContinuations(cmd).split(STEP_BREAK);
+// The same steps with the separator between each pair kept: [step, separator, step, ...].
+const stepsAndBreaks = (cmd) => joinContinuations(cmd).split(new RegExp(`(${STEP_BREAK.source})`));
 
 // Programs that only read the quoted text they are given: a grep pattern, an echo, a commit message,
 // a PR body. rg reads a --pre program, so rg with --pre is not one of them.
