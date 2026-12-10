@@ -62,6 +62,51 @@ function themeFiles(root) {
   return out;
 }
 
+/** The files a template or section group JSON places: each "type" as a section and as a theme block. */
+export function jsonRefs(text) {
+  return [...text.matchAll(/"type"\s*:\s*"([^"]+)"/g)].flatMap((m) => [`sections/${m[1]}.liquid`, `blocks/${m[1]}.liquid`]);
+}
+
+/** The files a Liquid file names in render, include, section, sections and content_for 'block' tags. */
+export function liquidRefs(text) {
+  const out = [];
+  for (const m of text.matchAll(/\b(?:render|include)\s+['"]([^'"]+)['"]/g)) out.push(`snippets/${m[1]}.liquid`);
+  for (const m of text.matchAll(/\bsection\s+['"]([^'"]+)['"]/g)) out.push(`sections/${m[1]}.liquid`);
+  for (const m of text.matchAll(/\bsections\s+['"]([^'"]+)['"]/g)) out.push(`sections/${m[1]}.json`);
+  // type: may come after id: or on a later line; the arguments run to the tag's end (or on, in a
+  // {% liquid %} block, which only adds links: more pages, never fewer)
+  for (const m of text.matchAll(/\bcontent_for\s+['"]block['"]([^%]*)/g)) {
+    const type = m[1].match(/\btype\s*:\s*['"]([^'"]+)['"]/);
+    if (type) out.push(`blocks/${type[1]}.liquid`);
+  }
+  return out;
+}
+
+const LIQUID_COMMENTS = /\{%-?\s*comment\s*-?%\}[\s\S]*?\{%-?\s*endcomment\s*-?%\}|\{%-?\s*#[^%]*-?%\}/g;
+
+/**
+ * The kinds of file a Liquid file draws by a name held in a variable, each with the tag that does it.
+ * Comments draw nothing, a bare tag name is a tag only at the start of a line in {% liquid %}, and
+ * {% render block %} draws an app block, not a snippet.
+ */
+export function dynamicRefs(liquid) {
+  const out = {};
+  const text = liquid.replace(LIQUID_COMMENTS, "");
+  const tags = [...text.matchAll(/\{%-?\s*(render|include|section)\s+(?!['"]|block\s*-?%\})[A-Za-z_]/g)].map((m) => m[1]);
+  for (const block of text.matchAll(/\{%-?\s*liquid\b([\s\S]*?)-?%\}/g)) {
+    for (const m of block[1].matchAll(/^[ \t]*(render|include|section)[ \t]+(?!['"]|block[ \t]*$)[A-Za-z_]/gm)) tags.push(m[1]);
+  }
+  for (const tag of tags) out[tag === "section" ? "sections" : "snippets"] ??= `{% ${tag} <variable> %}`;
+  if (/\bcontent_for\s+['"]block['"][^%]*?\btype\s*:\s*(?!['"])[A-Za-z_]/.test(text)) out.blocks ??= "{% content_for 'block', type: <variable> %}";
+  return out;
+}
+
+/** The names an asset is loaded by ('x.css' | asset_url, url(x.woff2)): a .liquid or .scss.liquid asset is served under another. */
+export const assetNamesOf = (file) => {
+  const base = file.slice("assets/".length);
+  return [...new Set([base, base.replace(/\.liquid$/, ""), base.replace(/\.scss\.liquid$/, ".scss.css")])];
+};
+
 /** Who renders what: parentsOf(file) lists the files that render, place or load it. */
 export function themeGraph(root) {
   const files = themeFiles(root);
@@ -70,26 +115,16 @@ export function themeGraph(root) {
   for (const [f, text] of Object.entries(files)) {
     if (text == null || f.startsWith("assets/")) continue;
     if (f.endsWith(".json")) {
-      for (const m of text.matchAll(/"type"\s*:\s*"([^"]+)"/g)) { link(`sections/${m[1]}.liquid`, f); link(`blocks/${m[1]}.liquid`, f); }
+      for (const c of jsonRefs(text)) link(c, f);
       continue;
     }
-    for (const m of text.matchAll(/(?:\{%-?|^)\s*(render|include|section)\s+(?!['"])[A-Za-z_]/gm)) dynamic[m[1] === "section" ? "sections" : "snippets"] ??= `{% ${m[1]} <variable> %} in ${f}`;
-    if (/\bcontent_for\s+['"]block['"][^%]*?\btype\s*:\s*(?!['"])[A-Za-z_]/.test(text)) dynamic.blocks ??= `{% content_for 'block', type: <variable> %} in ${f}`;
-    for (const m of text.matchAll(/\b(?:render|include)\s+['"]([^'"]+)['"]/g)) link(`snippets/${m[1]}.liquid`, f);
-    for (const m of text.matchAll(/\bsection\s+['"]([^'"]+)['"]/g)) link(`sections/${m[1]}.liquid`, f);
-    for (const m of text.matchAll(/\bsections\s+['"]([^'"]+)['"]/g)) link(`sections/${m[1]}.json`, f);
-    // type: may come after id: or on a later line; the arguments run to the tag's end (or on, in a
-    // {% liquid %} block, which only adds links: more pages, never fewer)
-    for (const m of text.matchAll(/\bcontent_for\s+['"]block['"]([^%]*)/g)) {
-      const type = m[1].match(/\btype\s*:\s*['"]([^'"]+)['"]/);
-      if (type) link(`blocks/${type[1]}.liquid`, f);
-    }
+    for (const [kind, tag] of Object.entries(dynamicRefs(text))) dynamic[kind] ??= `${tag} in ${f}`;
+    for (const c of liquidRefs(text)) link(c, f);
   }
   // An asset is loaded by name ('x.css' | asset_url, url(x.woff2) in a stylesheet). Looked up only for
   // the assets a change reaches, since scanning every file for every asset is slow on a big theme.
   const assetParents = (a) => {
-    const base = a.slice("assets/".length);
-    const names = [...new Set([base, base.replace(/\.liquid$/, ""), base.replace(/\.scss\.liquid$/, ".scss.css")])];
+    const names = assetNamesOf(a);
     const re = new RegExp(`(^|[^\\w.-])(${names.map(esc).join("|")})($|[^\\w.-])`);
     return Object.entries(files).filter(([f, t]) => t != null && f !== a && !f.endsWith(".json") && re.test(t)).map(([f]) => f);
   };

@@ -149,7 +149,7 @@ const T_KEY = /(['"])([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)\1\s*\|\s*(?:t|transla
 
 // Comment, doc and raw blocks, and inline {% # %} comments, print nothing, so example keys inside them are not used. Blanked to
 // spaces so line numbers stay right.
-const NOT_RENDERED = /\{%-?\s*(comment|doc|raw)\s*-?%\}[\s\S]*?\{%-?\s*end\1\s*-?%\}|\{%-?\s*#[\s\S]*?%\}/g;
+export const NOT_RENDERED = /\{%-?\s*(comment|doc|raw)\s*-?%\}[\s\S]*?\{%-?\s*end\1\s*-?%\}|\{%-?\s*#[\s\S]*?%\}/g;
 
 /** Text keys a Liquid file prints with | t (the filter may sit on the next line), with their line numbers. */
 export function translationKeys(liquid) {

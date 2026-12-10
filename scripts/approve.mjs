@@ -15,6 +15,7 @@ import { execCli, oneFlagOrStop } from "./platform.mjs";
 import { codeHash } from "./review-stamp.mjs";
 import { acceptVisual, qaPassVerdict, readQaPass } from "./qa-pass.mjs";
 import { CODE_GLOBS, codeFilesIn, hashFile } from "./theme-sync.mjs";
+import { skippedSummary } from "./check-ledger.mjs";
 
 const fileExists = (p) => existsSync(join(ROOT, p));
 
@@ -29,6 +30,7 @@ const pass = readQaPass();
 const qa = qaPassVerdict(pass, { codeHash: codeHash(), store: target.store, theme: target.theme });
 if (!qa.ok) { console.log(`Not approved: ${qa.why}.`); process.exit(1); }
 if (pass.notRun?.length) console.log(`Not checked by the walks on this deploy: ${pass.notRun.join(", ")}. Check those by hand on the review link.`);
+if (pass.skipped?.length) console.log(["Skipped on this deploy as unchanged since their last pass (design/check-ledger.json):", ...skippedSummary(pass.skipped)].join("\n"));
 // Pictures that changed since the last baseline: the approver says they looked at each one.
 const pictures = pass.visualPending || [];
 if (pictures.length && !process.argv.includes("--pictures-checked")) {

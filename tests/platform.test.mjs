@@ -74,7 +74,7 @@ test("repo paths are relative with forward slashes on both platforms", () => {
 
 // The kit files that key a baseline, a stamp or the kit version by path. A bare relative() there
 // gives backslashes on Windows, so the key differs between a Windows and a Mac machine.
-const PATH_KEYED = ["scripts/theme-sync.mjs", "scripts/deploy.mjs", "scripts/release.mjs", "scripts/approve.mjs", "scripts/review-stamp.mjs", "scripts/qa/run-all.mjs", "scripts/qa/carryover-walk.mjs", "hooks/kit-version.mjs"];
+const PATH_KEYED = ["scripts/theme-sync.mjs", "scripts/check-ledger.mjs", "scripts/deploy.mjs", "scripts/release.mjs", "scripts/approve.mjs", "scripts/review-stamp.mjs", "scripts/qa/run-all.mjs", "scripts/qa/carryover-walk.mjs", "hooks/kit-version.mjs"];
 
 test("every path a baseline, stamp or version is keyed by goes through slashes() or repoPath()", () => {
   const problems = [];

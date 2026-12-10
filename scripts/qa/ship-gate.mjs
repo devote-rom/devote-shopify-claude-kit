@@ -28,7 +28,8 @@
 //
 //   6. CHECKS HOLD: Claude never accepts its own screenshots (npm run visual -- --approve, or
 //      copying into design/visual-baseline/) and never writes .qa-pass.json, the record that
-//      every check passed. Only a full deploy writes it; approve and release require it.
+//      every check passed, or design/check-ledger.json, the record of which pages each walk
+//      passed on. Only a deploy writes them; approve and release require the QA pass.
 //
 //   5. APPROVAL: only a person approves work for the live theme (npm run approve,
 //      run in their own terminal after checking the review link). Claude never runs
@@ -731,13 +732,14 @@ export function writesApprovalFile(filePath) {
 const VISUAL_APPROVE = /(?:npm\s+run\s+visual\b[^;&|]*--approve\b|visual-walk\.mjs\b[^;&|]*--approve\b)/;
 const BASELINE_WRITE = /(?:\b(?:cp|mv|rsync|ditto|install|ln|tee)\b[^;&|]*visual-baseline|>\s*\S*visual-baseline)/;
 const PASS_WRITE = /(?:\b(?:cp|mv|rsync|ditto|install|ln|tee|touch|sed\s+-i|perl\s+-p?i)\b[^;&|]*\.qa-pass\.json|>\s*\S*\.qa-pass\.json|writeFileSync[^;]*qa-pass|qa-pass\.mjs[^;&|]*writeQaPass)/;
+const LEDGER_WRITE = /(?:\b(?:cp|mv|rsync|ditto|install|ln|tee|touch|sed\s+-i|perl\s+-p?i)\b[^;&|]*check-ledger\.json|>\s*\S*check-ledger\.json|writeFileSync[^;]*check-ledger|check-ledger\.mjs[^;&|]*(?:writeLedger|recordPages))/;
 export function bypassesChecks(command) {
   const c = executablePart(command);
-  return VISUAL_APPROVE.test(c) || BASELINE_WRITE.test(c) || PASS_WRITE.test(c);
+  return VISUAL_APPROVE.test(c) || BASELINE_WRITE.test(c) || PASS_WRITE.test(c) || LEDGER_WRITE.test(c);
 }
 export function writesCheckRecord(filePath) {
-  const f = String(filePath || "");
-  return /(^|\/)\.qa-pass\.json$/.test(f) || /(^|\/)design\/visual-baseline\//.test(f) || /(^|\/)parity\/visual\/pending\.json$/.test(f);
+  const f = String(filePath || "").replace(/\\/g, "/");
+  return /(^|\/)\.qa-pass\.json$/.test(f) || /(^|\/)design\/visual-baseline\//.test(f) || /(^|\/)parity\/visual\/pending\.json$/.test(f) || /(^|\/)design\/check-ledger\.json$/.test(f);
 }
 
 export function mergeTargets(command) {
@@ -810,8 +812,9 @@ function main() {
     deny(
       "BLOCKED. Claude never accepts its own screenshots and never writes the QA pass. " +
       "Changed pictures are approved by the person who approves the release (npm run approve " +
-      "lists them and asks for --pictures-checked), and .qa-pass.json is written only by a " +
-      "full npm run deploy with every check green.\n\n" +
+      "lists them and asks for --pictures-checked), .qa-pass.json is written only by a " +
+      "full npm run deploy with every check green, and design/check-ledger.json only by deploy " +
+      "as each walk passes (delete it to check every page again).\n\n" +
       "Run npm run deploy without --skip-walks or SKIP_QA, fix what fails, and give the person " +
       "the review link and the list of changed pictures."
     );
