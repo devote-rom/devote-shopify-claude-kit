@@ -22,7 +22,7 @@ import {
   isLivePullOnly,
   themeFoldersDirty,
 } from "../scripts/qa/ship-gate.mjs";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -165,6 +165,7 @@ test("rule 4: SKIP_QA=1 in front of every push skips the checks, as the deny mes
     "echo SKIP_QA=1 && git push",
     "XSKIP_QA=1 git push",
     "SKIP_QA=1 npm run qa",
+    "SKIP_QA=1 npm run deploy && git push",
   ]) assert.equal(skipsQa(cmd), false, cmd);
 });
 
@@ -196,6 +197,8 @@ test("rule 4: SKIP_QA=1 among env's or sudo's assignments skips the checks too",
     "env FOO=1 SKIP_QA=1 git push",
     "SKIP_QA=1 env git push",
     "sudo SKIP_QA=1 git push",
+    "SKIP_QA=0 SKIP_QA=1 git push",
+    "env -i SKIP_QA=1 git push",
   ]) assert.equal(skipsQa(cmd), true, cmd);
   for (const cmd of [
     "env FOO=1 git push",
@@ -203,6 +206,37 @@ test("rule 4: SKIP_QA=1 among env's or sudo's assignments skips the checks too",
     "command git push",
     "env SKIP_QA=1 git fetch && git push",
     "env SKIP_QA=1 git push origin a && sudo git push origin b",
+    "SKIP_QA=1 SKIP_QA=0 git push",
+    "SKIP_QA=1 env -i git push",
+    "SKIP_QA=1 env -u SKIP_QA git push",
+    "SKIP_QA=1 sudo git push",
+  ]) assert.equal(skipsQa(cmd), false, cmd);
+});
+
+test("rule 4: export SKIP_QA=1 earlier in the same shell skips the checks for the pushes after it", () => {
+  for (const cmd of [
+    "export SKIP_QA=1 && git push -u origin hotfix/x",
+    "export SKIP_QA=1; git push",
+    "export SKIP_QA=1\ngit push origin HEAD",
+    'cd "/Users/a/Client Themes/acme" && export SKIP_QA=1 && git push origin a && git push origin b',
+    "export SKIP_QA=1 && git push 2>&1 | tail -5",
+  ]) assert.equal(skipsQa(cmd), true, cmd);
+  for (const cmd of [
+    "SKIP_QA=1; git push",
+    "export SKIP_QA=0 && git push",
+    "git push origin a && export SKIP_QA=1 && git push origin b",
+    "export SKIP_QA=1 && unset SKIP_QA && git push",
+    "export SKIP_QA=1 && SKIP_QA=0 git push",
+    "(export SKIP_QA=1) && git push",
+    "export SKIP_QA=1 | cat && git push",
+    "export SKIP_QA=1 & git push",
+    "echo $(export SKIP_QA=1) && git push",
+    "export SKIP_QA=1 && env -i git push",
+    "export SKIP_QA=1 && sudo git push",
+    'echo "export SKIP_QA=1" && git push',
+    "cd /nope && export SKIP_QA=1; git push",
+    "cd x && export SKIP_QA=1 && git status || git push",
+    'echo "a && export SKIP_QA=1 && b" && env X=1 true && git push',
   ]) assert.equal(skipsQa(cmd), false, cmd);
 });
 
@@ -472,6 +506,29 @@ test("rule 4 hook: a push in another repo goes through without running this proj
   assert.equal(p.status, 0, p.stderr);
   assert.doesNotMatch(p.stdout, /"deny"/);
   assert.match(p.stdout, /outside this project/);
+});
+
+test("rule 4 hook: SKIP_QA=1 set on the push command skips a failing qa without the gate's own environment", () => {
+  const root = mkdtempSync(join(tmpdir(), "gate-skip-"));
+  gitRepo(root, "https://github.com/acme/theme.git");
+  const scripts = fileURLToPath(new URL("../scripts/", import.meta.url));
+  for (const f of ["qa/ship-gate.mjs", "dev-store.mjs", "platform.mjs"]) cpSync(join(scripts, f), join(root, "scripts", f));
+  writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { qa: "node -e \"process.exit(1)\"" } }));
+  const env = { ...GIT_ENV };
+  delete env.SKIP_QA;
+  const hook = (command) => spawnSync(process.execPath, [join(root, "scripts", "qa", "ship-gate.mjs")], { input: JSON.stringify({ cwd: root, tool_input: { command } }), env, encoding: "utf8" });
+  for (const cmd of ["git push -u origin hotfix/x", "SKIP_QA=0 git push", "SKIP_QA=1 npm run deploy && git push"]) {
+    const r = hook(cmd);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /"deny"/, cmd);
+  }
+  for (const cmd of ["SKIP_QA=1 git push -u origin hotfix/x", `cd "${fwd(root)}" && SKIP_QA=1 git push`, "export SKIP_QA=1 && git push", "env SKIP_QA=1 git push"]) {
+    const r = hook(cmd);
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stdout, /"deny"/, cmd);
+    assert.match(r.stdout, /Pre-push checks SKIPPED \(SKIP_QA=1\)/, cmd);
+  }
+  rmSync(root, { recursive: true, force: true });
 });
 
 test("rule 4: a GIT_DIR or GIT_WORK_TREE in the gate's environment keeps every push gated", () => {
