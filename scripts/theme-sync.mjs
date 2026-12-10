@@ -28,28 +28,36 @@ export const CODE_GLOBS = [...CODE_DIRS.map((d) => `${d}/*`), ...CODE_TEMPLATE_D
 
 // Line endings are not a change. A Live Sync can bring a file in with CRLF, and the theme gives it
 // back with LF once pushed; hashing raw bytes made every deploy take the theme's LF copy as someone
-// else's edit and stop, in a loop (Dec 2026). Text files are hashed with CRLF read as LF. Binary files
-// (a known image, font or media extension, or any NUL byte) are hashed as they are.
+// else's edit and stop, in a loop (Dec 2026). Text files are hashed with CRLF read as LF and a missing
+// final newline added. Binary files (a known image, font or media extension, or any NUL byte) are
+// hashed as they are.
 const BINARY = /\.(png|jpe?g|gif|webp|avif|ico|bmp|tiff?|heic|woff2?|ttf|otf|eot|mp4|webm|mov|m4v|mkv|avi|mp3|m4a|aac|flac|wav|ogg|pdf|zip|gz|svgz|psd|wasm)$/i;
 export const isText = (p, bytes) => !BINARY.test(p) && !bytes.includes(0);
 const digest = (bytes, len) => createHash("sha256").update(bytes).digest("hex").slice(0, len);
-const recode = (bytes, to) => Buffer.from(bytes.toString("latin1").replace(/\r?\n/g, to), "latin1");
+const latin1 = (text) => Buffer.from(text, "latin1");
 
-/** The forms of a file's bytes: as stored, with LF endings and with CRLF endings (the same for binary). */
+/**
+ * The forms of a file's bytes: as stored (raw), as compared (lf: LF endings and a final newline), and
+ * every form that reads as the same text (same: LF or CRLF, with or without the final newline). A
+ * binary file has one form.
+ */
 export function eolForms(p) {
   const raw = readFileSync(p);
-  if (!isText(p, raw)) return { raw, lf: raw, crlf: raw };
-  return { raw, lf: recode(raw, "\n"), crlf: recode(raw, "\r\n") };
+  if (!isText(p, raw)) return { raw, lf: raw, same: [raw] };
+  const text = raw.toString("latin1").replace(/\r\n/g, "\n");
+  const lf = text && !text.endsWith("\n") ? text + "\n" : text, open = lf.slice(0, -1);
+  const texts = open && !open.endsWith("\n") ? [lf, open] : [lf];
+  return { raw, lf: latin1(lf), get same() { return [raw, ...texts.flatMap((t) => [latin1(t), latin1(t.replace(/\n/g, "\r\n"))])]; } };
 }
 
-/** The file's hash, line endings read as LF. len: 20 for code baselines, 16 for editor baselines. */
+/** The file's hash as compared (eolForms lf). len: 20 for code baselines, 16 for editor baselines. */
 export const hashFile = (p, len = 20) => digest(eolForms(p).lf, len);
 
 /**
- * A baseline from a kit before line endings were ignored holds raw-byte hashes, so a CRLF file's
- * entry would never equal its LF-read hash and every such file would look changed. An entry that is
- * the raw or all-CRLF hash of a copy in any of dirs records that same content: it becomes that copy's
- * hash. Any other entry is kept as it is.
+ * A baseline from an older kit holds hashes of raw bytes, or of LF text without the final newline
+ * added, so such an entry would never equal the file's hash now and every such file would look
+ * changed. An entry that is the hash of any same form of a copy in any of dirs records that content:
+ * it becomes that copy's hash. Any other entry is kept as it is.
  */
 export function upgradeBaseline(base, dirs, len = 20) {
   if (!base) return base;
@@ -60,7 +68,7 @@ export function upgradeBaseline(base, dirs, len = 20) {
       if (!existsSync(p) || !statSync(p).isFile()) continue;
       const forms = eolForms(p);
       const now = digest(forms.lf, len);
-      if (h !== now && (h === digest(forms.raw, len) || h === digest(forms.crlf, len))) { out[f] = now; break; }
+      if (h !== now && forms.same.some((b) => h === digest(b, len))) { out[f] = now; break; }
     }
   }
   return out;

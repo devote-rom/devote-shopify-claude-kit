@@ -46,7 +46,7 @@ export function approvalVerdict(approval, { codeHash, store }) {
   if (!approval) return { ok: false, why: "nobody has approved this work yet (no .release-approval.json)" };
   if (!approval.by) return { ok: false, why: "the approval does not say who approved it" };
   if (approval.store !== store) return { ok: false, why: `the approval is for ${approval.store}, not ${store}` };
-  if (approval.codeHash !== codeHash) return { ok: false, why: `the code changed after ${approval.by} approved it, so what they checked is not what would go live` };
+  if (![codeHash].flat().includes(approval.codeHash)) return { ok: false, why: `the code changed after ${approval.by} approved it, so what they checked is not what would go live` };
   return { ok: true };
 }
 
@@ -66,9 +66,9 @@ export function unknownLiveChanges(differing, known) {
 }
 
 /**
- * Whether this content has ever been committed in this repo, line endings aside: a file committed
- * with CRLF (from a Live Sync) comes back from the theme with LF once pushed, and is still the
- * repo's own. Binary files must match byte for byte.
+ * Whether this content has ever been committed in this repo, line endings and a final newline aside:
+ * a file committed with CRLF (from a Live Sync) comes back from the theme with LF once pushed, and is
+ * still the repo's own. Binary files must match byte for byte.
  */
 export function inGitHistory(path, { cwd = ROOT } = {}) {
   const committed = (args, input) => {
@@ -83,5 +83,5 @@ export function inGitHistory(path, { cwd = ROOT } = {}) {
   if (committed([path])) return true;
   let forms;
   try { forms = eolForms(path); } catch { return false; }
-  return [forms.lf, forms.crlf].some((b) => !b.equals(forms.raw) && committed(["--stdin"], b));
+  return forms.same.some((b) => !b.equals(forms.raw) && committed(["--stdin"], b));
 }

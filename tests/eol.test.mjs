@@ -8,14 +8,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { classify, hashFile, upgradeBaseline } from "../scripts/theme-sync.mjs";
 import { lineChanges } from "../scripts/small-change.mjs";
 import { editorDiffers } from "../scripts/scoped-change.mjs";
-import { inGitHistory } from "../scripts/approval.mjs";
+import { approvalVerdict, inGitHistory } from "../scripts/approval.mjs";
+import { qaPassVerdict } from "../scripts/qa-pass.mjs";
 
+const KIT = join(dirname(fileURLToPath(import.meta.url)), "..");
 // A git hook's GIT_DIR would point inGitHistory at the kit's own repo instead of the test's.
 const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
 for (const k of Object.keys(process.env)) if (k.startsWith("GIT_")) delete process.env[k];
@@ -101,3 +104,62 @@ test("release knows a live file whose only difference from a commit is its line 
   assert.equal(inGitHistory(put("live/x.css", LF), { cwd: repo }), true);
   assert.equal(inGitHistory(put("live/y.css", LF.replace("red", "pink")), { cwd: repo }), false);
 }));
+
+// On one build (Dec 2026) a snippet committed with CRLF came back from the theme with LF. A missing
+// final newline is the same kind of difference, and the review stamp hashed raw bytes, so after
+// restoring the CRLF copy deploy said the code had changed since its review.
+test("a missing final newline is not a change; an extra blank line still is", () => inDir((dir, put) => {
+  assert.equal(hashFile(put("a.liquid", LF.slice(0, -1))), hashFile(put("b.liquid", CRLF)));
+  assert.equal(hashFile(put("c.json", "{}"), 16), hashFile(put("d.json", "{}\n"), 16));
+  assert.notEqual(hashFile(put("e.liquid", LF + "\n")), hashFile(put("f.liquid", LF)));
+  assert.equal(hashFile(put("g.liquid", "")), oldHash(""), "an empty file is still empty");
+}));
+
+test("CRLF in the repo against LF with no final newline on the theme is not someone else's change", () => inDir((dir, put) => {
+  const theme = join(dir, "theme"), repo = join(dir, "repo");
+  const local = { "snippets/form.liquid": hashFile(put("repo/snippets/form.liquid", CRLF)) };
+  const remote = { "snippets/form.liquid": hashFile(put("theme/snippets/form.liquid", LF.slice(0, -1))) };
+  for (const old of [oldHash(CRLF), oldHash(LF.slice(0, -1))]) {
+    assert.deepEqual(classify(upgradeBaseline({ "snippets/form.liquid": old }, [theme, repo]), remote, local), { take: [], clash: [], unknown: [] });
+  }
+}));
+
+test("the fast lane does not count a missing final newline", () => inDir((dir, put) => {
+  assert.deepEqual(lineChanges(put("theme.liquid", "a\nb"), put("repo.liquid", "a\r\nb\r\n")), { added: [], removed: [] });
+}));
+
+test("release knows a live file whose only difference from a commit is its final newline", () => inDir((dir, put) => {
+  const repo = join(dir, "repo");
+  mkdirSync(repo);
+  const git = (...a) => execFileSync("git", ["-c", "core.autocrlf=false", "-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: repo, env: cleanEnv, stdio: ["ignore", "pipe", "pipe"] });
+  git("init", "-q");
+  put("repo/snippets/form.liquid", CRLF.slice(0, -2));
+  git("add", "."); git("commit", "-q", "-m", "x");
+  assert.equal(inGitHistory(put("live/form.liquid", LF), { cwd: repo }), true);
+}));
+
+test("a review stamp still matches after the code flips between CRLF and LF", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "eol-stamp-"));
+  try {
+    cpSync(join(KIT, "scripts"), join(repo, "scripts"), { recursive: true });
+    const put = (body) => { mkdirSync(join(repo, "snippets"), { recursive: true }); writeFileSync(join(repo, "snippets/form.liquid"), Buffer.from(body, "latin1")); };
+    const { codeHash, codeHashes, reviewStatus, STAMP } = await import(pathToFileURL(join(repo, "scripts", "review-stamp.mjs")).href);
+    const stamp = (hash) => writeFileSync(STAMP, JSON.stringify({ hash, at: "t", code: "c.md", security: "s.md" }));
+    put(LF);
+    stamp(codeHash());
+    for (const body of [CRLF, LF.slice(0, -1), CRLF.slice(0, -2)]) { put(body); assert.equal(reviewStatus().ok, true, JSON.stringify(body)); }
+    put(CRLF.replace("red", "blue"));
+    assert.equal(reviewStatus().ok, false, "a real change still needs a review");
+    // what a kit before this fix recorded in stamps, QA passes and approvals: the raw bytes of every code file
+    put(CRLF);
+    const old = createHash("sha256").update("snippets/form.liquid\0").update(Buffer.from(CRLF, "latin1")).update("\0").digest("hex").slice(0, 20);
+    stamp(old);
+    assert.equal(reviewStatus().ok, true, "a stamp an older kit wrote for these exact bytes still holds");
+    const record = { by: "A person", store: "acme.myshopify.com", theme: "2", codeHash: old };
+    assert.equal(qaPassVerdict(record, { codeHash: codeHashes(), store: "acme.myshopify.com", theme: "2" }).ok, true);
+    assert.equal(approvalVerdict(record, { codeHash: codeHashes(), store: "acme.myshopify.com" }).ok, true);
+    put(CRLF.replace("red", "blue"));
+    assert.equal(qaPassVerdict(record, { codeHash: codeHashes(), store: "acme.myshopify.com", theme: "2" }).ok, false);
+    assert.equal(approvalVerdict(record, { codeHash: codeHashes(), store: "acme.myshopify.com" }).ok, false);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});

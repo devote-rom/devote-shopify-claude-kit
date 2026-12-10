@@ -15,6 +15,7 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMain, oneFlagOrStop, slashes } from "./platform.mjs";
+import { eolForms } from "./theme-sync.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const STAMP = join(ROOT, ".review-stamp.json");
@@ -42,17 +43,23 @@ export function codeFiles() {
   return out.sort();
 }
 
-export function codeHash() {
-  const h = createHash("sha256");
-  for (const p of codeFiles()) { h.update(slashes(relative(ROOT, p))); h.update("\0"); h.update(readFileSync(p)); h.update("\0"); }
-  return h.digest("hex").slice(0, 20);
+// The code's hash with each file as deploy compares it (theme-sync.mjs eolForms), so a CRLF or LF copy
+// of reviewed code is still reviewed; then the hash of the bytes as stored, which older kits recorded
+// in review stamps, QA passes and approvals.
+export function codeHashes() {
+  const now = createHash("sha256"), stored = createHash("sha256");
+  for (const p of codeFiles()) {
+    const f = eolForms(p), key = slashes(relative(ROOT, p));
+    for (const [h, bytes] of [[now, f.lf], [stored, f.raw]]) { h.update(key); h.update("\0"); h.update(bytes); h.update("\0"); }
+  }
+  return [now, stored].map((h) => h.digest("hex").slice(0, 20));
 }
+export const codeHash = () => codeHashes()[0];
 
 export function reviewStatus() {
   if (!existsSync(STAMP)) return { ok: false, why: "no review has been stamped yet" };
   const s = JSON.parse(readFileSync(STAMP, "utf8"));
-  const now = codeHash();
-  if (s.hash !== now) return { ok: false, why: `code changed since the last review (${s.at}, ${s.code} and ${s.security})` };
+  if (!codeHashes().includes(s.hash)) return { ok: false, why: `code changed since the last review (${s.at}, ${s.code} and ${s.security})` };
   return { ok: true, stamp: s };
 }
 

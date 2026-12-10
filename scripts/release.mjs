@@ -20,7 +20,7 @@ import { dirname, join } from "node:path";
 import { APPROVAL, ROOT, approvalVerdict, deployTarget, inGitHistory, readApproval, reviewLink, unknownLiveChanges } from "./approval.mjs";
 import { execCli, sleepSync } from "./platform.mjs";
 import { pushResult, themeList } from "./shopify-json.mjs";
-import { codeHash, reviewStatus } from "./review-stamp.mjs";
+import { codeHashes, reviewStatus } from "./review-stamp.mjs";
 import { qaPassVerdict, readQaPass } from "./qa-pass.mjs";
 import { CODE_GLOBS, codeFilesIn, hashFile } from "./theme-sync.mjs";
 import { defaultLocaleFile, differingValues, hasKey, insertMissingKeys, missingKeys, parseLocale, translationKeys } from "./locale-keys.mjs";
@@ -44,7 +44,7 @@ for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => process.exit(130)
 
 // 1. A person approved exactly this code, and the reviews saw it.
 const approval = readApproval();
-const verdict = approvalVerdict(approval, { codeHash: codeHash(), store: STORE });
+const verdict = approvalVerdict(approval, { codeHash: codeHashes(), store: STORE });
 if (!verdict.ok) {
   console.log(`Not releasing: ${verdict.why}.`);
   if (target.theme) console.log(`Deploy (npm run deploy), have a person check ${reviewLink(target)} and run npm run approve -- --by "Their name" in their own terminal, then release.`);
@@ -53,7 +53,7 @@ if (!verdict.ok) {
 const review = reviewStatus();
 if (!review.ok) { console.log(`Not releasing: ${review.why}.`); process.exit(1); }
 // and every check passed on that same code: a deploy with --skip-walks or SKIP_QA, or failed walks, never releases
-const qa = qaPassVerdict(readQaPass(), { codeHash: codeHash(), store: STORE, theme: target.theme });
+const qa = qaPassVerdict(readQaPass(), { codeHash: codeHashes(), store: STORE, theme: target.theme });
 if (!qa.ok) { console.log(`Not releasing: ${qa.why}.`); process.exit(1); }
 
 // 2. Which theme is live. Could not check means stop.
