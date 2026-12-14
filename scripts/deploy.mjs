@@ -30,7 +30,8 @@
 // header and footer groups) and locales/*.json (Edit default theme content). Every deploy first pulls them from the target theme and compares
 // with .editor-baseline.json, the hashes of what the theme held at the last sync:
 //   - theme differs from the baseline: someone edited it. Their files are written into the
-//     repo, nothing is pushed, and the run stops. Review, commit, run again.
+//     repo, nothing is pushed, and the run stops. Review, commit, run again. Where your copy
+//     differs from the baseline too, theirs goes to .theme-incoming/ instead, never over yours.
 //   - theme matches the baseline: nobody has touched it since. Code is pushed; with
 //     --with-json, your changed editor files are pushed too, and the baseline moves on.
 // Target: --store and --theme, or SHOPIFY_STORE and THEME_ID. Set them in package.json's deploy script.
@@ -48,7 +49,7 @@ import { execCli, flag, flagList, flagValues, slashes, slashKeys, sleepSync } fr
 import { checkStore } from "./dev-store.mjs";
 import { servesShopify, unlock as unlockStorefront, walkTarget } from "./qa/preview-session.mjs";
 import { codeHash, reviewStatus } from "./review-stamp.mjs";
-import { CODE_GLOBS, classify, codeFilesIn, hashFile, upgradeBaseline } from "./theme-sync.mjs";
+import { CODE_GLOBS, classify, codeFilesIn, hashFile, isTempName, upgradeBaseline } from "./theme-sync.mjs";
 import { lineChanges, smallNotRun, smallVerdict } from "./small-change.mjs";
 import { dataErrors, editorDiffers, mappingProof, metaobjectTemplatesIn, scopeChange, scopedNotes, scopedNotRun, scopedWalks, templatesOnlyIn } from "./scoped-change.mjs";
 import { readCatalogue } from "./qa/catalogue.mjs";
@@ -233,14 +234,18 @@ if (!remoteFiles.length) { console.log("Pulled nothing from the theme, so nothin
 const remoteHashes = Object.fromEntries(remoteFiles.map((f) => [f, hash(join(remote, f))]));
 const baseline = upgradeBaseline(readBaselines(BASELINE)[THEME] || null, [remote, ROOT], 16);
 
-// With a baseline, a file the theme changed since then was edited in the editor. Without one, only a
+// With a baseline, a file the theme changed since then was edited in the editor, and comes into the
+// repo only if your copy is still the baseline's: a repo file that differs from both is yours too,
+// committed or not, and the theme's copy goes to .theme-incoming/ (deploy once wrote a dev theme's
+// older locales over uncommitted edits to every one of them, Dec 2026). Without a baseline, only a
 // file the repo lacks is safe to bring in; the theme's copy of a file the repo has goes to
 // .theme-incoming/, so a first deploy or --pull never writes over your template work (the same
 // overwrite as the code files above).
-const editedInEditor = baseline
-  ? remoteFiles.filter((f) => remoteHashes[f] !== baseline[f])
-  : remoteFiles.filter((f) => !existsSync(join(ROOT, f)));
-const editorUnknown = baseline ? [] : remoteFiles.filter((f) => existsSync(join(ROOT, f)) && hash(join(ROOT, f)) !== remoteHashes[f]);
+const localHash = (f) => (existsSync(join(ROOT, f)) ? hash(join(ROOT, f)) : null);
+const changedOnTheme = remoteFiles.filter((f) => !isTempName(f) && (baseline ? remoteHashes[f] !== baseline[f] : true));
+const yoursToo = (f) => { const l = localHash(f); return l !== null && l !== remoteHashes[f] && (!baseline || l !== baseline[f]); };
+const editedInEditor = changedOnTheme.filter((f) => (baseline ? !yoursToo(f) : !existsSync(join(ROOT, f))));
+const editorUnknown = changedOnTheme.filter(yoursToo);
 
 function adoptRemote(files) {
   for (const f of files) { mkdirSync(dirname(join(ROOT, f)), { recursive: true }); cpSync(join(remote, f), join(ROOT, f)); }
@@ -252,8 +257,10 @@ function adoptRemote(files) {
 if (editorUnknown.length) {
   for (const f of editorUnknown) { mkdirSync(dirname(join(INCOMING, f)), { recursive: true }); cpSync(join(remote, f), join(INCOMING, f)); }
   adoptRemote(editedInEditor);
-  if (editedInEditor.length) console.log(`On the theme but not in the repo. Brought into the repo:\n  ${editedInEditor.join("\n  ")}`);
-  console.log(`These template and settings files differ from the theme, and with no record of the last sync it cannot tell whose change it is. Your files were left as they are; the theme's copies are in .theme-incoming/ to compare:\n  ${editorUnknown.join("\n  ")}`);
+  if (editedInEditor.length) console.log(`${baseline ? "The theme was edited in the editor since the last sync. Pulled into the repo" : "On the theme but not in the repo. Brought into the repo"}:\n  ${editedInEditor.join("\n  ")}`);
+  console.log(baseline
+    ? `You and the theme (the editor, someone else, or a push that did not record itself) both changed these template, settings or locale files since the last sync. Your files were left as they are; the theme's copies are in .theme-incoming/ to merge:\n  ${editorUnknown.join("\n  ")}`
+    : `These template and settings files differ from the theme, and with no record of the last sync it cannot tell whose change it is. Your files were left as they are; the theme's copies are in .theme-incoming/ to compare:\n  ${editorUnknown.join("\n  ")}`);
   console.log("\nNothing was pushed. Keep what you want from .theme-incoming/, delete it, commit, then deploy again (add --with-json to push your template changes).");
   process.exit(1);
 }

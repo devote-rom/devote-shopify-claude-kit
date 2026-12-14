@@ -55,7 +55,10 @@ sync; commit it):
   is pushed. Review `git diff`, commit, deploy again.
 - You both changed the same file: their version goes in `.theme-incoming/` and nothing is pushed.
   Merge it into yours (keep both changes), delete `.theme-incoming/`, deploy again. Deploy refuses
-  while that folder has anything in it.
+  while that folder has anything in it. "Changed" counts uncommitted edits, and the same holds for
+  template, settings and locale files against `.editor-baseline.json`: deploy never writes the
+  theme's copy over a file of yours that differs from the last sync. Temp files an editor or
+  `shopify theme dev` left on the theme (`*.tmp.*`, `*~`, `*.swp`) are ignored.
 - The first deploy from a repo to a theme has no record to compare with. If nobody else has
   pushed to that theme (a fresh duplicate of live), `npm run deploy -- --first-sync`. If someone
   may have, `npm run deploy -- --pull` first: it brings in files the repo lacks and puts the
