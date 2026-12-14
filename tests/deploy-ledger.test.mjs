@@ -217,3 +217,43 @@ test("changed pictures waiting for a person keep their page in the visual walk u
     assert.equal(ran("a11y-walk"), undefined);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// A store open to logged-in customers only: every page walk exits 3 (scripts/qa/login-only.mjs).
+const LOGIN_ONLY = Object.fromEntries(PAGE_WALKS.map((w) => [`FAIL_${w.replace(/-/g, "_").toUpperCase()}`, "3"]));
+
+test("walks that find the store login-only are NOT CHECKED, never passed, recorded nowhere, and do not fail the deploy", () => {
+  const { dir, repo, deploy, pass, ledger } = setup();
+  try {
+    const r = deploy(LOGIN_ONLY);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /NOT CHECKED: SEO, accessibility, widths, Safari, Firefox and phones, visual, live comparison and speed, because the store is login-only/);
+    assert.match(r.stdout, /QA, code review, security review, carry-over, forms and journeys all passed\./);
+    assert.doesNotMatch(r.stdout, /(SEO|accessibility|speed)[^\n]*all passed/);
+    assert.doesNotMatch(r.stdout, /Not ready to hand over/);
+    assert.ok(pass().notRun.includes("accessibility (the store is login-only)"), JSON.stringify(pass().notRun));
+    assert.equal(pass().notRun.filter((n) => /login-only/.test(n)).length, PAGE_WALKS.length);
+    assert.ok(!existsSync(join(repo, "design", "check-ledger.json")) || !ledger().passes?.["a11y-walk"], "a walk that could not check records no pass");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("login-only walks with no walk that opens live confirming it count as failed: the preview may be the gate", () => {
+  const { dir, deploy, pass } = setup();
+  try {
+    const r = deploy({ ...LOGIN_ONLY, FAIL_LIVE_COMPARE_WALK: "0", FAIL_SPEED_WALK: "0" });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /no walk that opens live \(live comparison, speed\) ran and confirmed/);
+    assert.match(r.stdout, /but SEO and accessibility and widths .* failed\. Not ready to hand over/);
+    assert.equal(pass(), null, "no QA pass");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a login-only store still fails the deploy on a walk that really failed, and says which were not checkable", () => {
+  const { dir, deploy, pass } = setup();
+  try {
+    const r = deploy({ ...LOGIN_ONLY, FAIL_FORMS_WALK: "1" });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /but forms failed\. Not ready to hand over/);
+    assert.match(r.stdout, /NOT CHECKED: SEO, .* because the store is login-only/);
+    assert.equal(pass(), null, "no QA pass");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

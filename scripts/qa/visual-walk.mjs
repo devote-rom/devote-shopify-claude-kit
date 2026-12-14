@@ -34,6 +34,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyCookies, ignoreLockedProfiles, onPasswordPage, settledRead } from "./preview-session.mjs";
+import { LOGIN_ONLY_EXIT, loginOnly, loginOnlyLine } from "./login-only.mjs";
 import { pageList, statusOk } from "./page-list.mjs";
 import { isMain } from "../platform.mjs";
 import { pacedGoto, pacedFetch } from "./pace.mjs";
@@ -174,7 +175,8 @@ async function main() {
   const launch = () => puppeteer.launch({ executablePath: chrome, headless: true, protocolTimeout: 120000 });
   const browsers = await Promise.all(Array.from({ length: 4 }, launch));
   let changed = 0, missing = 0, unchecked = 0;
-  const pending = [];
+  const pending = [], missed = [];
+  const notChecked = (path, w, reason) => { unchecked++; missed.push({ path, reason }); return `NOT CHECKED ${path} at ${w}px: ${reason}`; };
   const skip = cfg.skip || [];
   const jobs = pagesToCheck().filter((p) => !skip.some((k) => p.startsWith(k))).flatMap((path) => WIDTHS.map((w) => ({ path, w })));
   if (skip.length) console.log(`left out by design/visual.json: ${skip.join(", ")}`);
@@ -194,8 +196,8 @@ async function main() {
       });
       await applyCookies(page, base.toString());
       const res = await pacedGoto(page, withPreview(path, base), { waitUntil: "load", timeout: 90000 }).catch((e) => ({ error: e.message }));
-      if (res?.error || (res?.status && !statusOk(path, res.status()))) { unchecked++; return `NOT CHECKED ${path} at ${w}px: ${res.error || res.status()}`; }
-      if (onPasswordPage(page.url())) { unchecked++; return `NOT CHECKED ${path} at ${w}px: the store password page came back, not the page (set .storefront-password or STOREFRONT_PASSWORD)`; }
+      if (res?.error || (res?.status && !statusOk(path, res.status()))) return notChecked(path, w, String(res.error || res.status()));
+      if (onPasswordPage(page.url())) return notChecked(path, w, "the store password page came back, not the page (set .storefront-password or STOREFRONT_PASSWORD)");
       // the pointer starts at the top-left corner, over the header; a transparent header hovered
       // turns solid, so park it off the page
       await page.mouse.move(-10, -10).catch(() => {});
@@ -221,7 +223,7 @@ async function main() {
       await page.screenshot({ path: cur, clip: { x: 0, y: 0, width: w, height: h }, captureBeyondViewport: true });
       return boxes;
       }, path);
-      if (error) { unchecked++; rmSync(cur, { force: true }); return `NOT CHECKED ${path} at ${w}px: ${error}`; }
+      if (error) { rmSync(cur, { force: true }); return notChecked(path, w, error); }
       const ref = join(BASE, `${name}.png`);
       if (approve) { copyFileSync(cur, ref); return `approved ${path} at ${w}px`; }
       if (!existsSync(ref)) { missing++; pending.push(name); return `NO BASELINE ${path} at ${w}px: look at parity/visual/${name}.png, then npm run visual -- --approve`; }
@@ -250,7 +252,7 @@ async function main() {
       const where = found.slice(0, 6).map((x) => `y ${x.top}-${x.bottom}`).join(", ");
       return `CHANGED ${path} at ${w}px: ${found.length} area${found.length === 1 ? "" : "s"}${where ? ` (${where})` : ""}${grew ? `, page ${grew > 0 ? "taller" : "shorter"} by ${Math.abs(grew)}px` : ""}\n        look: parity/visual/${name}.diff.png (red = changed) beside parity/visual/${name}.png`;
     } catch (e) {
-      unchecked++; return `NOT CHECKED ${path} at ${w}px: ${e.message}`;
+      return notChecked(path, w, e.message);
     } finally { await page?.close().catch(() => {}); }
   }
   try {
@@ -262,14 +264,20 @@ async function main() {
         try {
           if (!browsers[n].connected) browsers[n] = await launch();
           lines[i] = await one(jobs[i], browsers[n]);
-        } catch (e) { unchecked++; lines[i] = `NOT CHECKED ${jobs[i].path} at ${jobs[i].w}px: ${e.message}`; }
+        } catch (e) { lines[i] = notChecked(jobs[i].path, jobs[i].w, e.message); }
         console.log(lines[i]);
       }
     }));
   } finally { await Promise.all(browsers.map((b) => b.close().catch(() => {}))); }
-  if (approve) { console.log("\nApproved. These are now what the next run compares against."); process.exit(unchecked ? 1 : 0); }
+  if (approve) {
+    console.log(unchecked
+      ? `\nApproved the ${jobs.length - unchecked} picture${jobs.length - unchecked === 1 ? "" : "s"} that could be taken. The ${unchecked} NOT CHECKED kept the baseline they had (or still have none): fix them, then approve again.`
+      : "\nApproved. These are now what the next run compares against.");
+    process.exit(unchecked ? 1 : 0);
+  }
   console.log(`\n${changed} CHANGED, ${missing} with no baseline, ${unchecked} not checked. Open every marked picture: approve only when each change was meant (npm run visual -- --approve).`);
   writeFileSync(join(OUT, "pending.json"), JSON.stringify({ at: new Date().toISOString(), shots: pending.sort() }, null, 2) + "\n");
+  if (loginOnly(missed, { checked: jobs.length - unchecked })) { console.log(loginOnlyLine("visual", missed)); process.exit(LOGIN_ONLY_EXIT); }
   process.exit(unchecked ? 1 : changed || missing ? 2 : 0);
 }
 
