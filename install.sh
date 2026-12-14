@@ -144,12 +144,18 @@ if [ -f .claude/settings.json ]; then
     }
     if (dropped.length) console.log("   took the hooks for retired scripts out of .claude/settings.json: " + dropped.join(", "));
     const pre = merged.hooks.PreToolUse || (merged.hooks.PreToolUse = []);
-    // Add each gate hook from the kit whose matcher is not wired to the gate yet, so a new one
-    // (the Write and Edit gate for approvals, 21 Oct 2026) reaches repos that already had the Bash one.
+    // Add the gate for each tool the kit gates that is not gated here yet, so a new one reaches
+    // repos that already had the others: Write and Edit for approvals (21 Oct 2026), PowerShell on
+    // Windows (Dec 2026). A repo gated on Bash alone gets a PowerShell entry holding only the gate.
+    const tools = (e) => String(e.matcher || "").split("|");
+    const gated = (tool) => pre.some((p) => tools(p).includes(tool) && JSON.stringify(p).includes("ship-gate.mjs"));
     const added = [];
     for (const entry of mine.hooks.PreToolUse) {
-      const wired = pre.some((p) => p.matcher === entry.matcher && JSON.stringify(p).includes("ship-gate.mjs"));
-      if (!wired) { pre.push(entry); added.push(entry.matcher); }
+      const missing = tools(entry).filter((t) => !gated(t));
+      if (!missing.length) continue;
+      const gateOnly = { ...entry, matcher: missing.join("|"), hooks: entry.hooks.filter((h) => String(h.command || "").includes("ship-gate.mjs")) };
+      pre.push(missing.length === tools(entry).length ? entry : gateOnly);
+      added.push(missing.join("|"));
     }
     fs.writeFileSync(".claude/settings.json", JSON.stringify(merged, null, 2) + "\n");
     console.log(added.length
