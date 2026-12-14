@@ -54,3 +54,34 @@ test("a retired script is kept aside and its hook is taken out; the kit's gate s
     assert.match(r.stdout, /retired scripts\/qa\/editor-push-gate\.mjs/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// Dec 2026: the gate was wired on Bash only, so Claude Code's PowerShell tool on Windows met no rule.
+// A repo set up before then gets the gate on PowerShell too, once, with its own Bash entry left alone.
+test("a repo gated on Bash alone gets the gate on PowerShell as well, and only once", { skip: !inKit || process.platform === "win32" }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "install-powershell-"));
+  const repo = join(dir, "repo"), bin = join(dir, "bin");
+  try {
+    const put = (f, body) => { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, body); };
+    put(join(repo, "sections", "main.liquid"), "<p>x</p>\n");
+    const bash = { matcher: "Bash", hooks: [{ type: "command", command: "node scripts/qa/ship-gate.mjs" }, { type: "command", command: "node scripts/qa/own-bash-hook.mjs" }] };
+    const edits = { matcher: "Write|Edit|MultiEdit|NotebookEdit", hooks: [{ type: "command", command: "node scripts/qa/ship-gate.mjs" }] };
+    put(join(repo, ".claude", "settings.json"), JSON.stringify({ hooks: { PreToolUse: [edits, bash] } }));
+    execFileSync("git", ["init", "-q"], { cwd: repo, env: GIT_ENV });
+    put(join(bin, "npm"), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(bin, "npm"), 0o755);
+    const PATH = [bin, dirname(process.execPath), "/usr/bin", "/bin", ...(process.env.PATH || "").split(":")].join(":");
+    const install = () => spawnSync("sh", [join(KIT, "install.sh")], { cwd: repo, env: { ...GIT_ENV, PATH }, encoding: "utf8" });
+    const first = install();
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    assert.match(first.stdout, /added the gate for PowerShell/);
+    const second = install();
+    assert.equal(second.status, 0, second.stdout + second.stderr);
+    assert.match(second.stdout, /already had the gate/);
+    const pre = JSON.parse(readFileSync(join(repo, ".claude", "settings.json"), "utf8")).hooks.PreToolUse;
+    const gatedOn = (tool) => pre.filter((e) => String(e.matcher).split("|").includes(tool) && JSON.stringify(e).includes("ship-gate.mjs")).length;
+    for (const tool of ["Bash", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit"]) assert.equal(gatedOn(tool), 1, tool);
+    assert.deepEqual(pre.find((e) => e.matcher === "Bash"), bash, "the repo's own Bash entry is left alone");
+    const ps = pre.find((e) => e.matcher === "PowerShell");
+    assert.deepEqual(ps.hooks.map((h) => h.command), ["node scripts/qa/ship-gate.mjs"], "only the gate, not the Bash-only review agent");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

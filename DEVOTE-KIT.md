@@ -1216,7 +1216,7 @@ This brand's own shape is in CLAUDE.md. The shape that works: a branch push buil
 person checks the review link and approves, `npm run release` puts it on the live theme, and the
 branch merges into main.
 
-`scripts/qa/ship-gate.mjs` enforces it as a `PreToolUse` hook on Bash, Write and Edit (wired in
+`scripts/qa/ship-gate.mjs` enforces it as a `PreToolUse` hook on Bash, PowerShell, Write and Edit (wired in
 `.claude/settings.json`) and denies the tool call for:
 
 1. **Publishing.** `theme publish`, `theme delete`, `--live`, `--allow-live`, `--publish`, the

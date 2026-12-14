@@ -106,3 +106,21 @@ test("session start asks for the carry-over check once per brand, after everythi
   assert.equal(advice({ isShopify: true, installed: "a", current: "a", noCarryover: false }), null);
   assert.match(advice({ isShopify: true, installed: "old", current: "a", noCarryover: true }), /out of date/, "update the kit first");
 });
+
+// Dec 2026: on Windows Claude Code runs commands through its PowerShell tool too, and the hook only
+// read a command when the tool was Bash, so a push from a folder without the kit went through.
+test("a store push sent through the PowerShell tool is read like one sent through Bash", { skip: !inKit }, async () => {
+  const { spawnSync } = await import("node:child_process");
+  const dir = mkdtempSync(join(tmpdir(), "kit-required-ps-"));
+  try {
+    for (const d of ["layout", "sections"]) mkdirSync(join(dir, d));
+    const hook = (tool_name, command) => spawnSync(process.execPath, [join(KIT, "hooks", "kit-required.mjs")], { input: JSON.stringify({ tool_name, cwd: dir, tool_input: { command } }), encoding: "utf8" });
+    for (const [tool, cmd] of [["Bash", "shopify theme push --unpublished"], ["PowerShell", "shopify theme push --unpublished"], ["PowerShell", "Shopify.cmd theme push --unpublished"], ["PowerShell", ".\\node_modules\\.bin\\shopify.cmd theme push --unpublished"]]) {
+      const r = hook(tool, cmd);
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /"deny"/, `${tool}: ${cmd}`);
+    }
+    const pull = hook("PowerShell", "shopify theme pull --store x");
+    assert.doesNotMatch(pull.stdout, /"deny"/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

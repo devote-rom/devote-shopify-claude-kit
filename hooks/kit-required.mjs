@@ -1,4 +1,4 @@
-// PreToolUse (Bash, Write, Edit, MultiEdit): Shopify themes and apps are only changed from a repo
+// PreToolUse (Bash, PowerShell, Write, Edit, MultiEdit): Shopify themes and apps are only changed from a repo
 // that has the Devote kit.
 //
 // The kit's safety gate, deploy checks and reviews live in each brand repo (.claude/settings.json),
@@ -21,7 +21,7 @@
 // Fails open on anything it cannot read: the brand repo's ship gate is the hard stop for publishing.
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { executablePart } from "../scripts/qa/ship-gate.mjs";
+import { executablePart, fromPowerShell } from "../scripts/qa/ship-gate.mjs";
 import { gitBashPath, isMain } from "../scripts/platform.mjs";
 
 const THEME_DIRS = new Set(["sections", "snippets", "blocks", "layout", "assets", "templates", "config", "locales"]);
@@ -60,7 +60,7 @@ export function editVerdict(filePath, { exists = fsExists } = {}) {
   return `BLOCKED. ${found.root} is a Shopify ${found.kind} without the Devote kit, so this edit would skip every Devote check. ${SETUP(found.root)}`;
 }
 
-const STORE_WRITE = /(?:^|[;&|`(]|\s)(?:npx\s+|pnpm\s+dlx\s+|bunx\s+|yarn\s+)?shopify\s+(?:theme\s+(?:push|share|publish|delete)|app\s+(?:deploy|release))\b/;
+const STORE_WRITE = /(?:^|[;&|`(/]|\s)(?:npx\s+|pnpm\s+dlx\s+|bunx\s+|yarn\s+)?shopify\s+(?:theme\s+(?:push|share|publish|delete)|app\s+(?:deploy|release))\b/;
 const API_THEME_WRITE = /\b(?:themeFilesUpsert|themeFilesDelete|themeFilesCopy|themePublish|themeDelete|themeCreate|themeUpdate)\b|\/themes\/\d+\/assets(?:\.json)?\b[\s\S]*(?:-X\s*(?:PUT|POST|DELETE)|--request\s+(?:PUT|POST|DELETE)|--data|-d\s)|(?:-X\s*(?:PUT|POST|DELETE)|--request\s+(?:PUT|POST|DELETE))[\s\S]*\/themes\/\d+\/assets/;
 
 /**
@@ -109,8 +109,8 @@ if (isMain(import.meta.url)) {
   const cwd = payload.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
   let reason = null;
   try {
-    reason = payload.tool_name === "Bash"
-      ? bashVerdict(input.command || "", cwd)
+    reason = payload.tool_name === "Bash" ? bashVerdict(input.command || "", cwd)
+      : payload.tool_name === "PowerShell" ? bashVerdict(fromPowerShell(input.command || ""), cwd)
       : editVerdict(input.file_path ? resolve(cwd, input.file_path) : "");
   } catch { reason = null; }
   if (reason) deny(reason);
