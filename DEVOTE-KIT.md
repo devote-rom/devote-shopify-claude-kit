@@ -1256,8 +1256,12 @@ branch merges into main.
    `hard-coded-text-baseline.json`), with each file a later commit whose subject starts
    `Live Sync` (not a merge) changed taken from that commit. A `Staging Sync` is not live. Commit
    every pull of live as `Live Sync ...` and nothing else under that name: the task's own lines in
-   a `Live Sync` commit, a hand merge with live's change included, pass as live's. A push in another repo (plain `cd` and git steps, a git step's
-   output through `2>&1 | tail -N` or `| head -N` included) is that repo's to gate.
+   a `Live Sync` commit, a hand merge with live's change included, pass as live's. The qa that runs is the qa of the repo git will push:
+   the gate follows `cd`, `pushd`, `Set-Location` and `git -C` from the folder the command starts
+   in, whatever else the command holds. This project, a worktree of it, or a repo sharing one of
+   its remotes runs qa in that checkout; another repo with the kit runs its own; any other repo runs
+   none. A folder the gate cannot work out (from a variable, `cd -`, a `cd` in a subshell, a
+   function or an `if`) runs this project's qa, and the message says why.
 5. **An approval.** `npm run approve`, `scripts/approve.mjs`, or writing
    `.release-approval.json`. No bypass: an approval means a person looked.
 6. **Accepting screenshots or faking a pass.** `npm run visual -- --approve`, copying into

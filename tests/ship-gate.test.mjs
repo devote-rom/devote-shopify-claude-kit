@@ -272,11 +272,12 @@ test("rule 4: a comment cannot hide a step from the other-repo exemption", () =>
   for (const cmd of [
     `echo hi # ; cd "${fwd(other)}"\ngit push`,
     `true && echo x #&& cd "${fwd(other)}"\ngit push`,
-    `cd "${fwd(other)}" #\ngit push`,
   ]) assert.equal(outside(cmd, { root, cwd: root }), false, cmd);
+  // The comment ends at the newline: the cd before it runs, so the push is in the other repo.
+  assert.equal(outside(`cd "${fwd(other)}" #\ngit push`, { root, cwd: root }), true);
 });
 
-test("rule 4: only plain cd and git steps can earn the other-repo exemption", () => {
+test("rule 4: a step that can move the shell or the repo keeps the push gated", () => {
   const { root, other } = twoRepos();
   const O = fwd(other);
   const R = fwd(root);
@@ -291,14 +292,17 @@ test("rule 4: only plain cd and git steps can earn the other-repo exemption", ()
     `cd "${O}"; while cd "${R}"; do break; done; git push`,
     `cd "${O}"; f() { cd "${R}"; }; f; git push`,
     `cd "${O}" && printf 'gitdir: %s' "${R}/.git" > .git && git push`,
-    `cd "${O}" && echo ok && git push`,
     `cd "${O}" && git -c core.worktree="${R}" push`,
     `cd "${O}" && git config remote.origin.url x && git push`,
-    `cd "${O}" && SKIP_QA=1 git push`,
   ]) assert.equal(outside(cmd, { root, cwd: root }), false, cmd);
+  // 14 Dec 2026: the shape list is gone. A step that cannot move the shell or the repo (an echo, an
+  // environment prefix on the push) no longer keeps another repo's push on this project's qa.
+  for (const cmd of [`cd "${O}" && echo ok && git push`, `cd "${O}" && SKIP_QA=1 git push`]) {
+    assert.equal(outside(cmd, { root, cwd: root }), true, cmd);
+  }
 });
 
-test("rule 4: a git step's output may go through 2>&1 and | tail or | head, nothing else", () => {
+test("rule 4: a push's output may go anywhere, but not into a shell", () => {
   // 7 Dec 2026: `cd "/d/.../worker" && git push origin master feat/x 2>&1 | tail -8 && git status -sb
   // | head -1` from a theme session was denied with the theme's qa failures. The pipe and the
   // redirect, not the /d/ path, kept it out of the other-repo exemption.
@@ -313,12 +317,7 @@ test("rule 4: a git step's output may go through 2>&1 and | tail or | head, noth
     `cd "${O}" && git push | head -n 3`,
     `cd "${O}"; git push origin x 2>&1 | tail -n5`,
     `git -C "${O}" push origin x 2>&1 | tail -8`,
-  ]) assert.equal(outside(cmd, o), true, cmd);
-  for (const cmd of [
-    `cd "${O}" 2>&1 | tail -1 && git push`,
-    `cd "${O}" | tail -1 && git push`,
-    `cd "${O}" && git push 2>&1 | tail -5 | sh`,
-    `cd "${O}" && git push 2>&1 | sh`,
+    // Where git's output goes cannot change the repo it pushes (14 Dec 2026: no output shape list).
     `cd "${O}" && git push | tee out.txt`,
     `cd "${O}" && git push > out.txt`,
     `cd "${O}" && git push 2>&1 > out.txt`,
@@ -326,6 +325,12 @@ test("rule 4: a git step's output may go through 2>&1 and | tail or | head, noth
     `cd "${O}" && git push 2>&1 | tail -f`,
     `cd "${O}" && git push |& tail -5`,
     `cd "${O}" && git push 3>&1 | tail -5`,
+  ]) assert.equal(outside(cmd, o), true, cmd);
+  for (const cmd of [
+    `cd "${O}" 2>&1 | tail -1 && git push`,
+    `cd "${O}" | tail -1 && git push`,
+    `cd "${O}" && git push 2>&1 | tail -5 | sh`,
+    `cd "${O}" && git push 2>&1 | sh`,
     `cd "${O}" && git push 2>&1 | tail -5 || git push`,
     `cd "${O}" && git push 2>&1 | tail -5 & git push`,
     `cd "${O}" && git status | cd "${R}" && git push`,
@@ -513,7 +518,7 @@ test("rule 4 hook: SKIP_QA=1 set on the push command skips a failing qa without 
   const root = mkdtempSync(join(tmpdir(), "gate-skip-"));
   gitRepo(root, "https://github.com/acme/theme.git");
   const scripts = fileURLToPath(new URL("../scripts/", import.meta.url));
-  for (const f of ["qa/ship-gate.mjs", "dev-store.mjs", "platform.mjs"]) cpSync(join(scripts, f), join(root, "scripts", f));
+  for (const f of ["qa/ship-gate.mjs", "dev-store.mjs", "platform.mjs", "push-target.mjs", "shell-parse.mjs"]) cpSync(join(scripts, f), join(root, "scripts", f));
   writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { qa: "node -e \"process.exit(1)\"" } }));
   const env = { ...GIT_ENV };
   delete env.SKIP_QA;
@@ -921,7 +926,7 @@ test("PowerShell hook: $env:SKIP_QA='1' before a push skips a failing qa like th
   const root = mkdtempSync(join(tmpdir(), "gate-ps-skip-"));
   gitRepo(root, "https://github.com/acme/theme.git");
   const scripts = fileURLToPath(new URL("../scripts/", import.meta.url));
-  for (const f of ["qa/ship-gate.mjs", "dev-store.mjs", "platform.mjs"]) cpSync(join(scripts, f), join(root, "scripts", f));
+  for (const f of ["qa/ship-gate.mjs", "dev-store.mjs", "platform.mjs", "push-target.mjs", "shell-parse.mjs"]) cpSync(join(scripts, f), join(root, "scripts", f));
   writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { qa: "node -e \"process.exit(1)\"" } }));
   const env = { ...GIT_ENV };
   delete env.SKIP_QA;
