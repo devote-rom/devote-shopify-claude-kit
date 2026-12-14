@@ -32,6 +32,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyCookies, ignoreLockedProfiles, onPasswordPage, settledRead } from "./preview-session.mjs";
+import { LOGIN_ONLY_EXIT, loginOnly, loginOnlyLine } from "./login-only.mjs";
 import { withPreview } from "./seo-walk.mjs";
 import { imagesDone, pagesToCheck, settle } from "./visual-walk.mjs";
 import { statusOk } from "./page-list.mjs";
@@ -336,10 +337,14 @@ async function main() {
         // live and the preview together, then live again: the second load comes after the
         // preview's, so a clock, a timer or a rotation that moved while the preview loaded has
         // moved between the two live loads as well, and is caught as dynamic
-        const [a, p] = await Promise.all([
+        const [la, lp] = await Promise.allSettled([
           load(browsers[0], withPreview(page, lb), { masks, width }),
           load(browsers[2], withPreview(page, pb), { masks, width, tryCss, cookies: true }),
         ]);
+        // live's miss first: live sent to its login page is the store's gate, the preview alone is a defect
+        if (la.status === "rejected") throw la.reason;
+        if (lp.status === "rejected") throw Object.assign(lp.reason instanceof Error ? lp.reason : new Error(String(lp.reason)), { previewOnly: true });
+        const [a, p] = [la.value, lp.value];
         const b = await load(browsers[1], withPreview(page, lb), { masks, width });
         const r = { page, width, ...compare(a, b, p, { expected: cfg.expected, page, width }) };
         results.push(r);
@@ -348,8 +353,8 @@ async function main() {
           ? `FAIL ${page} at ${width}px: ${kinds.map(([k, n]) => `${n} ${k}`).join(", ")}\n${r.fails.slice(0, 4).map((f) => `     ${f.text.slice(0, 140)}`).join("\n")}${r.fails.length > 4 ? `\n     ...and ${r.fails.length - 4} more in the report` : ""}`
           : `ok   ${page} at ${width}px${r.dynamic.length ? ` (${r.dynamic.length} dynamic, left out)` : ""}`);
       } catch (e) {
-        results.push({ page, width, error: e.message });
-        console.log(`NOT CHECKED ${page} at ${width}px: ${e.message}`);
+        results.push({ page, width, error: e.message, ...(e.previewOnly ? { login: false } : {}) });
+        console.log(`NOT CHECKED ${page} at ${width}px: ${e.previewOnly ? "the preview: " : ""}${e.message}`);
       }
     }
   } finally { await Promise.all(browsers.map((b) => b.close().catch(() => {}))); }
@@ -357,6 +362,8 @@ async function main() {
   writeFileSync(join(OUT, "report.md"), report(results, { live: LIVE, preview: PREVIEW }) + "\n");
   const fails = results.filter((r) => r.fails?.length).length, unchecked = results.filter((r) => r.error).length;
   console.log(`\n${fails} FAIL, ${unchecked} not checked, ${results.length - fails - unchecked} same as live. Full report: parity/live-compare/report.md`);
+  const missed = results.filter((r) => r.error).map((r) => ({ path: r.page, reason: r.error, login: r.login }));
+  if (loginOnly(missed, { failed: fails, checked: results.length - unchecked })) { console.log(loginOnlyLine("live comparison", missed)); process.exit(LOGIN_ONLY_EXIT); }
   process.exit(fails || unchecked ? 1 : 0);
 }
 

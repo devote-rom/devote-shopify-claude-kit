@@ -80,6 +80,15 @@ goes up without those checks. `npm run qa` fails (`scripts/qa/deploy-target.mjs`
 session is told to ask for them until `--store`, `--theme` and `--domain` are all filled in. On a development store's live theme (see "Never, on any store")
 the same checks run on the live theme.
 
+A store open to logged-in customers only (a B2B dealer store) shows the walks, which run logged
+out, nothing but its login page. A walk that found the homepage (or every page it opened) sent to
+the login page, and nothing else wrong, says "the store is login-only" once and exits 3, and deploy
+lists it as NOT CHECKED: not passed, and not a failed handover, or the deploy could never pass on
+that store. The QA pass carries it to the person approving, who checks those pages by hand while
+logged in. Deploy accepts that only when the live comparison or speed walk, which open live too,
+found live sends guests to login as well; otherwise the preview may be the gate, and it fails. A
+public store with one customer-only page is not login-only: that page stays NOT CHECKED and fails.
+
 For a store that has not launched, put the storefront password in `.storefront-password` in the
 repo root (one line, gitignored by `install.sh`), or set `STOREFRONT_PASSWORD`. Until launch the
 real domain still serves the old site, so deploy checks whether it is on Shopify and, when it is
@@ -308,7 +317,9 @@ vendor the live theme tests, and finds text the live theme shows on some product
 `npm run a11y` runs axe-core against WCAG 2.2 A and AA on every page in `design/seo-pages.json`,
 at 390px and 1440px. Critical and serious problems fail the deploy; moderate and minor ones go
 in the handover report. An older theme that arrives with problems gets a baseline
-(`npm run a11y -- --write-baseline`, commit `scripts/qa/a11y-baseline.json`). Where the colours are the
+(`npm run a11y -- --write-baseline`, commit `scripts/qa/a11y-baseline.json`). It refuses while any
+page is NOT CHECKED: a page left out counts zero, so every problem it already has would fail once it
+can be checked. Where the colours are the
 client's brand, `design/a11y.json` with `{"contrast": "brand"}` makes contrast of 3:1 or more a WARN;
 below 3:1 still fails. A baseline's counts may only
 fall, and a rule that was clean stays clean. Fix the class, not the element: a missing button
