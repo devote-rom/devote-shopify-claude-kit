@@ -467,9 +467,10 @@ lock) gets `{% # hard-coded-ok: <why> %}` on its line or the line above; the rea
 
 `no-hard-coded-text.mjs` fails on a text node, an `alt`, `placeholder`, `title` or `aria-label`
 attribute, a string printed without `| t`, a worded `| default:` and a label passed to `render` or
-assigned as a literal, in `sections/`, `snippets/` and `blocks/`. It compares each file with the
-theme as it was first pulled (the repo's first commit), so text the theme already had passes and
-only what the build added fails. Files that page builders and apps write (PageFly, GemPages,
+assigned as a literal, in `sections/`, `snippets/` and `blocks/`. It compares each file with live
+as last synced: the theme as it was first pulled (the repo's first commit), with each file a later
+`Live Sync` commit changed taken from that commit, so text live already had passes and only what
+the build added fails. Files that page builders and apps write (PageFly, GemPages,
 Locksmith, the editor's generated blocks) are skipped, because their text is edited in that app.
 If the first commit is not the theme as downloaded (a fresh Horizon added in a later commit), record
 that commit once: `node scripts/qa/no-hard-coded-text.mjs --write-baseline --from <commit>`, and
@@ -1236,9 +1237,12 @@ branch merges into main.
 3. **A merge with no evidence.** It reads the PR and checks the three rules below.
 4. **A push that is not green.** `npm run qa` first. Bypass `SKIP_QA=1`, and say
    so if you use it. The git pre-push hook takes the same bypass (`SKIP_QA=1 git push`);
-   never `--no-verify`. A guard problem the theme already had when it was first pulled
-   (the repo's first commit, or the `from` commit in `hard-coded-text-baseline.json`) passes;
-   only problems the build adds fail. A push in another repo (plain `cd` and git steps, a git step's
+   never `--no-verify`. A guard problem live already had passes; only problems the build adds
+   fail. Live is the theme as first pulled (the repo's first commit, or the `from` commit in
+   `hard-coded-text-baseline.json`), with each file a later commit whose subject starts
+   `Live Sync` (not a merge) changed taken from that commit. A `Staging Sync` is not live. Commit
+   every pull of live as `Live Sync ...` and nothing else under that name: the task's own lines in
+   a `Live Sync` commit, a hand merge with live's change included, pass as live's. A push in another repo (plain `cd` and git steps, a git step's
    output through `2>&1 | tail -N` or `| head -N` included) is that repo's to gate.
 5. **An approval.** `npm run approve`, `scripts/approve.mjs`, or writing
    `.release-approval.json`. No bypass: an approval means a person looked.

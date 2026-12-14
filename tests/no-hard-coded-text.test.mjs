@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -153,7 +153,7 @@ test("the guard fails a new section with typed-in copy, then passes once the cop
     const sh = (...a) => execFileSync("git", a, { cwd: repo, stdio: "ignore", env });
     for (const d of ["sections", "snippets", "blocks", "scripts/qa"]) mkdirSync(join(repo, d), { recursive: true });
     copyFileSync(GUARD, join(repo, "scripts", "qa", "no-hard-coded-text.mjs"));
-    copyFileSync(join(dirname(GUARD), "..", "platform.mjs"), join(repo, "scripts", "platform.mjs"));
+    for (const f of ["platform.mjs", "live-synced.mjs"]) copyFileSync(join(dirname(GUARD), "..", f), join(repo, "scripts", f));
     // The theme as first pulled already has some typed-in text. That is inherited, not this build's.
     writeFileSync(join(repo, "sections", "old-footer.liquid"), "<p>Copyright</p>\n");
     sh("init", "-q"); sh("add", "-A");
@@ -197,6 +197,58 @@ test("the guard fails a new section with typed-in copy, then passes once the cop
     assert.equal(r.status, 1);
     assert.match(r.stdout, /sections\/old-footer\.liquid:2: text "Made in Cairns"/);
     assert.doesNotMatch(r.stdout, /Copyright/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+// On a long-lived brand repo (Dec 2026) this guard failed every push on text that came in with Live
+// Sync commits (other teams' work on live), because it compared with the first pull only.
+test("text a Live Sync brought in is live's and passes; the same text in the branch's commit fails", () => {
+  const repo = mkdtempSync(join(tmpdir(), "hard-coded-live-sync-"));
+  try {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
+    const sh = (...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: repo, stdio: ["ignore", "pipe", "ignore"], env }).toString().trim();
+    const commit = (msg) => { sh("add", "-A", "--", "sections"); sh("commit", "-qm", msg); return sh("rev-parse", "HEAD"); };
+    for (const d of ["sections", "scripts/qa"]) mkdirSync(join(repo, d), { recursive: true });
+    copyFileSync(GUARD, join(repo, "scripts", "qa", "no-hard-coded-text.mjs"));
+    const scripts = join(dirname(GUARD), "..");
+    for (const f of readdirSync(scripts)) if (f.endsWith(".mjs")) copyFileSync(join(scripts, f), join(repo, "scripts", f));
+    const put = (f, body) => writeFileSync(join(repo, "sections", f), body);
+    const run = () => spawnSync(process.execPath, [join(repo, "scripts", "qa", "no-hard-coded-text.mjs")], { encoding: "utf8", env });
+    put("old.liquid", "<p>Copyright</p>\n");
+    sh("init", "-q");
+    const first = commit("The live theme as it stood");
+
+    put("banner.liquid", "<p>Winter sale</p>\n");
+    commit("Live Sync (another team's banner)");
+    let r = run();
+    assert.equal(r.status, 0, `text live already had passes (got: ${r.stdout})`);
+
+    put("mine.liquid", "<p>Winter sale</p>\n");
+    commit("feat: my section");
+    put("banner.liquid", "<p>Winter sale</p>\n<p>Ends Sunday</p>\n");
+    r = run();
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /sections\/mine\.liquid:1: text "Winter sale"/);
+    assert.match(r.stdout, /sections\/banner\.liquid:2: text "Ends Sunday"/);
+    assert.doesNotMatch(r.stdout, /banner\.liquid:1:/);
+
+    // A file a Live Sync deleted is gone from live; the task adding it back owns its text.
+    rmSync(join(repo, "sections", "old.liquid"));
+    commit("Live Sync (live dropped the old section)");
+    put("old.liquid", "<p>Copyright</p>\n");
+    r = run();
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /sections\/old\.liquid:1: text "Copyright"/);
+    rmSync(join(repo, "sections", "old.liquid"));
+
+    // A written baseline keeps its counts; a Live Sync after its from commit still counts on top.
+    put("mine.liquid", "<p>{{ section.settings.x }}</p>\n");
+    put("banner.liquid", "<p>Winter sale</p>\n");
+    execFileSync(process.execPath, [join(repo, "scripts", "qa", "no-hard-coded-text.mjs"), "--write-baseline", "--from", first], { env, stdio: "ignore" });
+    r = run();
+    assert.equal(r.status, 0, `a Live Sync newer than the baseline's from still counts (got: ${r.stdout})`);
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }

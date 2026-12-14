@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execCli, haveCli, repoPath, slashKeys } from "../platform.mjs";
+import { liveSyncedSources } from "../live-synced.mjs";
 import { themeCheckFiles } from "../shopify-json.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -64,13 +65,15 @@ if (!haveCli("shopify")) {
 
 // 2. Guards
 //
-// A problem the theme already had when it was first pulled passes; only what the build adds fails.
+// A problem live already had passes; only what the build adds fails.
 // Exists because on one build (Nov 2026) the live theme came with offences against five guards, so
 // every push was blocked by problems nobody on the build had made, and pushes went out with
-// --no-verify. When a guard fails, it is run again on the theme as first pulled: the commit in
-// hard-coded-text-baseline.json ("from") when that file exists, otherwise the repo's first commit,
-// the same starting point no-hard-coded-text.mjs uses. Each problem it prints there, line numbers
-// aside, may stay (as often as it was there). no-hard-coded-text.mjs keeps its own comparison.
+// --no-verify. When a guard fails, it is run again on live as last synced: the theme as first pulled
+// (the commit in hard-coded-text-baseline.json ("from") when that file exists, otherwise the repo's
+// first commit), with each file a later Live Sync commit changed taken from that commit
+// (scripts/live-synced.mjs; on a long-lived repo, Dec 2026, years of other teams' live code failed
+// every push). The same starting point no-hard-coded-text.mjs uses. Each problem it prints there,
+// line numbers aside, may stay (as often as it was there). no-hard-coded-text.mjs keeps its own comparison.
 const ROOT = join(HERE, "..", "..");
 const OWN_BASELINE = new Set(["no-hard-coded-text.mjs"]);
 const THEME_DIRS = ["sections", "snippets", "blocks", "layout", "templates", "config", "locales"];
@@ -84,7 +87,9 @@ function runGuard(root, guard) {
   return { code: r.status, out: r.stdout || "", err: r.stderr || "" };
 }
 
-// The theme as first pulled, written to a temp folder with the current guards beside it. Built once.
+// Live as last synced, written to a temp folder with the current guards beside it. Built once. Its
+// files can come from different commits, so a guard that reads across files may find problems there
+// that no real commit had; those only ever let a problem through, never fail one.
 let firstPulled;
 function firstPulledTree() {
   if (firstPulled !== undefined) return firstPulled;
@@ -92,9 +97,10 @@ function firstPulledTree() {
     const BASE = join(HERE, "hard-coded-text-baseline.json");
     let ref = existsSync(BASE) ? JSON.parse(readFileSync(BASE, "utf8")).from : null;
     if (!ref) { const roots = git(["rev-list", "--max-parents=0", "HEAD"]).toString().trim().split("\n"); ref = roots[roots.length - 1]; }
-    const files = git(["ls-tree", "-r", "--name-only", ref, "--", ...THEME_DIRS]).toString().split("\n").filter(Boolean);
+    const { sources, syncs } = liveSyncedSources(git, ref, THEME_DIRS);
+    const files = [...sources].filter(([, at]) => at).map(([f]) => f);
     const dir = mkdtempSync(join(tmpdir(), "first-pulled-"));
-    const buf = git(["cat-file", "--batch"], files.map((f) => `${ref}:${f}`).join("\n") + "\n");
+    const buf = git(["cat-file", "--batch"], files.map((f) => `${sources.get(f)}:./${f}`).join("\n") + "\n");
     let pos = 0;
     for (const f of files) {
       const nl = buf.indexOf(10, pos);
@@ -110,17 +116,17 @@ function firstPulledTree() {
     for (const f of readdirSync(HERE)) if (f.endsWith(".mjs") || f.endsWith(".json")) copyFileSync(join(HERE, f), join(dir, "scripts", "qa", f));
     for (const f of readdirSync(join(HERE, ".."))) if (f.endsWith(".mjs")) copyFileSync(join(HERE, "..", f), join(dir, "scripts", f));
     process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
-    firstPulled = { dir, ref: String(ref).slice(0, 7) };
+    firstPulled = syncs.length ? { dir, ref: syncs[syncs.length - 1].slice(0, 7), what: "live as last synced" } : { dir, ref: String(ref).slice(0, 7), what: "the theme as first pulled" };
   } catch (e) {
     firstPulled = { error: String(e.stderr || e.message).trim().split("\n")[0] };
   }
   return firstPulled;
 }
 
-// The problems this guard reports now that it did not report on the theme as first pulled.
+// The problems this guard reports now that it did not report on live as last synced.
 function newProblems(guard, now) {
   const tree = firstPulledTree();
-  if (tree.error) return { lines: now, why: `could not read the theme as first pulled (${tree.error})` };
+  if (tree.error) return { lines: now, why: `could not read live as last synced (${tree.error})` };
   const then = runGuard(tree.dir, guard);
   const known = new Map();
   if (then.code !== 0) for (const l of problemLines(then.out)) known.set(withoutLineNumber(l), (known.get(withoutLineNumber(l)) || 0) + 1);
@@ -130,7 +136,7 @@ function newProblems(guard, now) {
     if (known.get(k)) known.set(k, known.get(k) - 1);
     else lines.push(l);
   }
-  return { lines, ref: tree.ref };
+  return { lines, ref: tree.ref, what: tree.what };
 }
 
 const guards = readdirSync(HERE)
@@ -152,7 +158,7 @@ for (const guard of guards) {
   // A guard that crashed, or one that keeps its own baseline, fails as it is.
   const fresh = OWN_BASELINE.has(guard) || !now.length ? { lines: null } : newProblems(guard, now);
   if (fresh.lines && !fresh.lines.length) {
-    console.log(`  ok   ${guard} (${now.length} problem${now.length === 1 ? "" : "s"} the theme already had at ${fresh.ref}, the theme as first pulled)`);
+    console.log(`  ok   ${guard} (${now.length} problem${now.length === 1 ? "" : "s"} the theme already had at ${fresh.ref}, ${fresh.what})`);
     continue;
   }
   process.stdout.write(fresh.lines ? fresh.lines.map((l) => "  " + l + "\n").join("") : r.out);
