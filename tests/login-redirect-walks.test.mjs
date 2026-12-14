@@ -11,6 +11,7 @@ import { chmodSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { LOGIN_ONLY_EXIT } from "../scripts/qa/login-only.mjs";
 
 const KIT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -22,7 +23,7 @@ if (a[0] === "theme" && a[1] === "list") { console.log(JSON.stringify([{ id: 1, 
 if (a[0] === "theme" && a[1] === "pull") {
   const dest = a[a.indexOf("--path") + 1];
   mkdirSync(join(dest, "layout"), { recursive: true });
-  writeFileSync(join(dest, "layout", "theme.liquid"), "<html><body>{{ content_for_layout }}</body></html>");
+  writeFileSync(join(dest, "layout", "theme.liquid"), process.env.FAKE_LAYOUT || "<html><body>{{ content_for_layout }}</body></html>");
   process.exit(0);
 }
 process.exit(1);
@@ -30,8 +31,12 @@ process.exit(1);
 
 const html = (title, body) => `<!doctype html><html><head><title>${title}</title></head><body><main>${body}</main></body></html>`;
 const LOGIN = html("Account", '<h1>Log in</h1><form action="/account/login" method="post"><input type="hidden" name="form_type" value="customer_login"><input name="customer[email]"></form>');
+// Code an app embed loads on every page the theme draws, the login page included.
+const EMBED = '<script src="https://cdn.widget.example/w.js"></script>';
 
-function startStore({ gated, previewPassword }) {
+// loginOnly: every page sends guests to the login page, live and preview (a B2B dealer store);
+// previewLogin: only the preview does. The catalogue still answers, as the Admin API would.
+function startStore({ gated, previewPassword, loginOnly, previewLogin, onlyGatedProducts }) {
   const server = createServer((req, res) => {
     const origin = `http://${req.headers.host}`;
     const u = new URL(req.url, origin), p = u.pathname;
@@ -39,8 +44,10 @@ function startStore({ gated, previewPassword }) {
     const page = (title, body) => send(200, "text/html; charset=utf-8", html(title, body));
     const go = (to) => send(302, "text/plain", "", { location: to });
     const pages = ["/pages/open", "/pages/market", ...(gated ? ["/pages/gated"] : [])];
-    const products = [{ handle: "open", product_type: "Tent" }, ...(gated ? [{ handle: "gated", product_type: "Swag" }] : [])]
+    const products = [...(onlyGatedProducts ? [] : [{ handle: "open", product_type: "Tent" }]), ...(gated ? [{ handle: "gated", product_type: "Swag" }] : [])]
       .map((x, i) => ({ id: i + 1, title: x.handle, vendor: "Fixture", tags: [], variants: [{ id: i + 10, price: "10.00", available: true }], ...x }));
+    if (p === "/account/login" && (loginOnly || previewLogin)) return send(200, "text/html; charset=utf-8", LOGIN.replace("</body>", `${EMBED}</body>`));
+    if ((loginOnly || (previewLogin && u.searchParams.has("preview_theme_id"))) && !["/account/login", "/products.json", "/collections.json"].includes(p)) return go("/account/login");
     if (p === "/") return page("Home", '<a href="/products/open">Open</a><a href="/collections/all">All</a>');
     if (p === "/sitemap.xml") return send(200, "application/xml", `<sitemapindex><sitemap><loc>${origin}/sitemap_pages_1.xml</loc></sitemap></sitemapindex>`);
     if (p === "/sitemap_pages_1.xml") return send(200, "application/xml", `<urlset>${pages.map((x) => `<url><loc>${origin}${x}</loc></url>`).join("")}</urlset>`);
@@ -95,13 +102,16 @@ async function store(t, opts) {
 }
 
 const forms = (run, base, extra) => run("forms-walk.mjs", [], { LIVE_URL: `${base}/`, PREVIEW_URL: `${base}/?preview_theme_id=2`, ...extra });
-const carryover = (run, base) => run("carryover-walk.mjs", ["--store", "acme.myshopify.com", "--theme", "2", "--domain", "fixture.example", "--fresh"], { CARRYOVER_BASE: base });
+const carryover = (run, base, extra) => run("carryover-walk.mjs", ["--store", "acme.myshopify.com", "--theme", "2", "--domain", "fixture.example", "--fresh"], { CARRYOVER_BASE: base, ...extra });
+const ONCE = /store is login-only/g;
+const saysOnce = (out) => assert.equal((out.match(ONCE) || []).length, 1, out);
 
 test("forms: a page the store sends to its login page is NOT CHECKED and the walk exits 1", async (t) => {
   const base = await store(t, { gated: true });
   const r = await forms(setup(t).run, base);
   assert.match(r.out, /NOT CHECKED +\/pages\/gated: .*login page came back/, r.out);
   assert.doesNotMatch(r.out, /NOT CHECKED +\/pages\/(open|market)\b/, r.out);
+  assert.doesNotMatch(r.out, ONCE, r.out);
   assert.equal(r.status, 1, r.out);
 });
 
@@ -141,6 +151,7 @@ test("carry-over: a product the store sends to its login page is NOT CHECKED and
   const r = await carryover(setup(t).run, base);
   assert.match(r.out, /NOT CHECKED +\/products\/gated\b/, r.out);
   assert.doesNotMatch(r.out, /NOT CHECKED +\/products\/open\b/, r.out);
+  assert.doesNotMatch(r.out, ONCE, r.out);
   assert.equal(r.status, 1, r.out);
 });
 
@@ -150,4 +161,79 @@ test("carry-over: a normal product page still passes", async (t) => {
   assert.doesNotMatch(r.out, /NOT CHECKED/, r.out);
   assert.match(r.out, /Carry-over: .* 0 not checked\./, r.out);
   assert.equal(r.status, 0, r.out);
+});
+
+// A store open to logged-in customers only (scripts/qa/login-only.mjs): the walk says so once and exits
+// LOGIN_ONLY_EXIT, which deploy lists as NOT CHECKED. Only live sent to its login page counts: the
+// preview alone going there is a defect in the preview.
+
+test(`forms: a login-only store says so once and exits ${LOGIN_ONLY_EXIT}, not 1`, async (t) => {
+  const base = await store(t, { loginOnly: true });
+  const r = await forms(setup(t).run, base);
+  saysOnce(r.out);
+  assert.equal(r.status, LOGIN_ONLY_EXIT, r.out);
+});
+
+test("forms: only the preview sending guests to the login page is NOT CHECKED and exits 1, never login-only", async (t) => {
+  const base = await store(t, { previewLogin: true });
+  const r = await forms(setup(t).run, base);
+  assert.match(r.out, /NOT CHECKED +\/: the preview: .*login page came back/, r.out);
+  assert.doesNotMatch(r.out, ONCE, r.out);
+  assert.equal(r.status, 1, r.out);
+});
+
+test("forms: one customer-only page named on a public store stays NOT CHECKED and exits 1", async (t) => {
+  const base = await store(t, { gated: true });
+  const r = await forms(setup(t).run, base, { FORMS_PAGES: "/pages/gated" });
+  assert.match(r.out, /NOT CHECKED +\/pages\/gated: the live site: .*login page came back/, r.out);
+  assert.doesNotMatch(r.out, ONCE, r.out);
+  assert.equal(r.status, 1, r.out);
+});
+
+test(`carry-over: a login-only store says so once and exits ${LOGIN_ONLY_EXIT}, not 1`, async (t) => {
+  const base = await store(t, { loginOnly: true });
+  const r = await carryover(setup(t).run, base);
+  assert.match(r.out, /NOT CHECKED +\/products\/open: the before theme: .*login page came back/, r.out);
+  saysOnce(r.out);
+  assert.equal(r.status, LOGIN_ONLY_EXIT, r.out);
+});
+
+test("carry-over: on a login-only store, code an app embed loads is read from the preview's login page, not called missing", async (t) => {
+  const base = await store(t, { loginOnly: true });
+  const r = await carryover(setup(t).run, base, { FAKE_LAYOUT: `<html><body>{{ content_for_layout }}${EMBED}</body></html>` });
+  assert.doesNotMatch(r.out, /FAIL .*cdn\.widget\.example/, r.out);
+  assert.match(r.out, /Carry-over: 1 things the before theme does, 1 kept/, r.out);
+  assert.equal(r.status, LOGIN_ONLY_EXIT, r.out);
+});
+
+test("carry-over: a login-only store still fails on what the new build is missing", async (t) => {
+  const base = await store(t, { loginOnly: true });
+  const r = await carryover(setup(t).run, base, { FAKE_LAYOUT: '<html><body>{{ content_for_layout }}<script src="https://cdn.other.example/x.js"></script></body></html>' });
+  assert.match(r.out, /FAIL .*cdn\.other\.example/, r.out);
+  assert.doesNotMatch(r.out, ONCE, r.out);
+  assert.equal(r.status, 1, r.out);
+});
+
+test("carry-over: only the preview sending guests to the login page is NOT CHECKED and exits 1, never login-only", async (t) => {
+  const base = await store(t, { previewLogin: true });
+  const r = await carryover(setup(t).run, base);
+  assert.match(r.out, /NOT CHECKED +\/products\/open: the preview: .*login page came back/, r.out);
+  assert.doesNotMatch(r.out, ONCE, r.out);
+  assert.equal(r.status, 1, r.out);
+});
+
+test("forms: before launch the live address is the old site, so its login page never makes the store login-only", async (t) => {
+  const base = await store(t, { loginOnly: true });
+  const r = await forms(setup(t).run, base, { PRELAUNCH: "1" });
+  assert.match(r.out, /NOT CHECKED: could not fetch .*login page came back/, r.out);
+  assert.doesNotMatch(r.out, ONCE, r.out);
+  assert.equal(r.status, 1, r.out);
+});
+
+test("carry-over: every sampled product sent to login on a store whose homepage is public stays NOT CHECKED and exits 1", async (t) => {
+  const base = await store(t, { gated: true, onlyGatedProducts: true });
+  const r = await carryover(setup(t).run, base);
+  assert.match(r.out, /NOT CHECKED +\/products\/gated: the before theme: .*login page came back/, r.out);
+  assert.doesNotMatch(r.out, ONCE, r.out);
+  assert.equal(r.status, 1, r.out);
 });

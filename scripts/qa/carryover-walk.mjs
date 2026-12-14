@@ -34,6 +34,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { landedElsewhere } from "./preview-session.mjs";
+import { isLoginGate, LOGIN_ONLY_EXIT, loginOnly, loginOnlyLine } from "./login-only.mjs";
 import { execCli, isMain, oneFlagOrStop, slashes } from "../platform.mjs";
 import { executeData, themeList } from "../shopify-json.mjs";
 import { CATALOGUE_THROTTLED_MESSAGE, pacedFetch, THROTTLED_MESSAGE } from "./pace.mjs";
@@ -381,14 +382,16 @@ function readScripts(dir) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let UNLOCK = "";
-// Why the last get() came back empty, so a NOT CHECKED line can say what stopped it.
-let lastMiss = "";
+// Why the last get() came back empty, so a NOT CHECKED line can say what stopped it, and where it landed.
+let lastMiss = "", lastUrl = "";
 async function get(url, cookie = "") {
+  lastMiss = ""; lastUrl = "";
   cookie = [UNLOCK, cookie].filter(Boolean).join("; ");
   // pacedFetch throws on a 429 (and on every request for 30 minutes after one), so there is no retry here.
   const r = await pacedFetch(url, { redirect: "follow", headers: { "user-agent": "Mozilla/5.0 (Devote carryover walk)", ...(cookie ? { cookie } : {}) } })
     .catch((e) => { lastMiss = e.throttled ? (e.catalogue ? CATALOGUE_THROTTLED_MESSAGE : THROTTLED_MESSAGE) : `the request failed (${e.cause?.code || e.message})`; return null; });
   if (!r) return null;
+  lastUrl = r.url;
   if (!r.ok) { lastMiss = `the store answered HTTP ${r.status}`; return null; }
   // Landed on the storefront password or login page: not the page that was asked for, so not checked.
   const elsewhere = landedElsewhere(url, r.url);
@@ -404,8 +407,17 @@ async function previewSession(base, theme) {
   return async (path) => {
     const u = new URL(path, base); u.searchParams.set("preview_theme_id", theme);
     const html = await get(u.toString(), cookie);
-    return html && (!themeOf(html) || themeOf(html) === String(theme)) ? html : null;
+    if (html && themeOf(html) && themeOf(html) !== String(theme)) { lastMiss = `theme ${themeOf(html)} came back, not ${theme}`; return null; }
+    return html;
   };
+}
+
+// Every product page the before theme sent to its login page, and its homepage too: the store is open
+// to logged-in customers only. A public store with one customer-only product is not.
+async function storeIsLoginOnly(beforePage, missed, checked) {
+  const home = await beforePage("/");
+  const probe = home ? [] : [{ path: "/", reason: `the before theme: ${lastMiss}` }];
+  return loginOnly([...missed, ...probe], { checked: checked + (home ? 1 : 0) });
 }
 
 function target() {
@@ -484,15 +496,24 @@ async function main() {
   // 3. Product pages, before and preview.
   const beforePage = arg("--from") ? await previewSession(base, before) : (path) => get(base + path);
   const afterPage = await previewSession(base, preview);
-  const afterHome = (await afterPage("/")) || "";
+  // App embed code is in every page the theme draws: on a store that sends guests to its login page,
+  // the login page (asked for itself) still shows it, if the store drew it (new customer accounts log
+  // in on shopify.com, a page with none of the theme's code).
+  const sameOrigin = (u) => { try { return new URL(u).origin === new URL(base).origin; } catch { return false; } };
+  const afterHome = (await afterPage("/")) || ((await afterPage("/account/login").then((h) => (h && sameOrigin(lastUrl) ? h : null))) || "");
   const sample = sampleProducts(products, found);
-  const pages = [], notChecked = [];
+  const pages = [], missed = [];
   for (const p of sample) {
-    const [b, a] = [await beforePage(`/products/${p.handle}`), await afterPage(`/products/${p.handle}`)];
+    const path = `/products/${p.handle}`;
+    const b = await beforePage(path), beforeMiss = lastMiss;
+    const a = b && await afterPage(path);
     await sleep(250);
-    if (!b || !a) { notChecked.push(`/products/${p.handle}`); continue; }
+    if (!b) { missed.push({ path, reason: `the before theme: ${beforeMiss || "an empty page came back"}` }); continue; }
+    // the preview alone sent to its login page is a defect in the preview, never the store's gate
+    if (!a) { missed.push({ path, reason: `the preview: ${lastMiss || "an empty page came back"}`, login: false }); continue; }
     pages.push({ handle: p.handle, before: phrases(b), after: phrases(a) });
   }
+  const notChecked = missed.map((m) => `${m.path}: ${m.reason}`);
   const text = conditionalTextIssues(pages, dataPhrases(products), products.map((p) => norm(p.title || "")));
   const textWhere = Object.fromEntries(Object.entries(text.issues).map(([id, g]) => [id, [
     ...(g.lines > 1 ? [`one block of ${g.lines} lines that show and hide together`] : []),
@@ -520,7 +541,7 @@ async function main() {
     const n = r.count == null ? "" : kindOf(r.id) === "template" ? ` (${r.count} assigned to it)` : ` (${r.count} product${r.count === 1 ? "" : "s"})`;
     console.log(`FAIL  the before theme uses ${describe(r.id)}${n} and the new build does not:\n        ${r.where.join("\n        ")}`);
   }
-  for (const p of notChecked) console.log(`NOT CHECKED  ${p}: could not fetch it on the before theme or the preview`);
+  for (const p of notChecked) console.log(`NOT CHECKED  ${p}`);
   if (!catalogueOk) console.log(`NOT CHECKED  the product catalogue: ${catalogueMiss || "no answer"}. Tags, types and vendors could not be counted or sampled. Run this once so the walks can read the Admin API: ${AUTH_COMMAND(store)}`);
   if (capped) console.log("NOTE  the catalogue has more than 10,000 products; counts are not shown and the sample is from the first 10,000");
   for (const ph of text.constant.slice(0, 15)) console.log(`WARN  every sampled product page says "${ph}" on the before theme and none does on the preview. Fine if the design dropped it on purpose; say so in the handover.`);
@@ -547,6 +568,10 @@ async function main() {
 
   const n = (s) => results.filter((r) => r.state === s).length;
   console.log(`Carry-over: ${results.length} things the before theme does, ${n("kept")} kept, ${n("handled")} handled differently, ${n("unused")} unused, ${missing.length} missing, ${notChecked.length + (catalogueOk ? 0 : 1)} not checked. Report: design/carryover-report.md`);
+  if (!missing.length && catalogueOk && missed.some(isLoginGate) && await storeIsLoginOnly(beforePage, missed, pages.length)) {
+    console.log(loginOnlyLine("carry-over", missed));
+    process.exit(LOGIN_ONLY_EXIT);
+  }
   if (missing.length || notChecked.length || !catalogueOk) process.exit(1);
 }
 

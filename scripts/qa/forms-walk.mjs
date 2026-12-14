@@ -21,6 +21,7 @@
 // data-replaces-form="klaviyo:AbC123"), and only after it was checked to land in the same list
 // or inbox. See "Forms keep their destination" in DEVOTE-KIT.md.
 import { cookieHeader, landedElsewhere, mergeCookies } from "./preview-session.mjs";
+import { LOGIN_ONLY_EXIT, loginOnly, loginOnlyLine } from "./login-only.mjs";
 import { isMain } from "../platform.mjs";
 import { pacedFetch } from "./pace.mjs";
 import { pathList } from "./page-list.mjs";
@@ -136,7 +137,15 @@ async function main() {
   const previewOf = (path) => { const u = new URL(path, previewBase); u.searchParams.set("preview_theme_id", theme); return u.toString(); };
 
   const home = await get(base + "/");
-  if (!home) { console.log(`NOT CHECKED: could not fetch ${base}/: ${lastMiss}`); process.exit(1); }
+  if (!home) {
+    // Live's homepage sent to its login page: the store is open to logged-in customers only, and a
+    // logged-out walk has no page to compare. Only live counts; the preview alone is a defect. Before
+    // launch LIVE is the client's old site, not this store, so its login page says nothing about it.
+    const gate = [{ path: "/", reason: `the live site: ${lastMiss}` }];
+    const gated = process.env.PRELAUNCH !== "1" && loginOnly(gate);
+    console.log(gated ? loginOnlyLine("forms", gate) : `NOT CHECKED: could not fetch ${base}/: ${lastMiss}`);
+    process.exit(gated ? LOGIN_ONLY_EXIT : 1);
+  }
   const paths = new Set(["/"]);
   const index = await get(base + "/sitemap.xml");
   for (const sm of pagesFromSitemap(index || "").filter((u) => /sitemap_pages/.test(u))) {

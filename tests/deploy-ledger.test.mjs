@@ -241,7 +241,7 @@ test("login-only walks with no walk that opens live confirming it count as faile
   try {
     const r = deploy({ ...LOGIN_ONLY, FAIL_LIVE_COMPARE_WALK: "0", FAIL_SPEED_WALK: "0" });
     assert.equal(r.status, 1, r.stdout + r.stderr);
-    assert.match(r.stdout, /no walk that opens live \(live comparison, speed\) ran and confirmed/);
+    assert.match(r.stdout, /no walk that opens live \(carry-over, forms, live comparison, speed\) ran and confirmed/);
     assert.match(r.stdout, /but SEO and accessibility and widths .* failed\. Not ready to hand over/);
     assert.equal(pass(), null, "no QA pass");
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -255,5 +255,27 @@ test("a login-only store still fails the deploy on a walk that really failed, an
     assert.match(r.stdout, /but forms failed\. Not ready to hand over/);
     assert.match(r.stdout, /NOT CHECKED: SEO, .* because the store is login-only/);
     assert.equal(pass(), null, "no QA pass");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("forms and carry-over that find the store login-only are NOT CHECKED with the rest, and the deploy passes", () => {
+  const { dir, deploy, pass } = setup();
+  try {
+    const r = deploy({ ...LOGIN_ONLY, FAIL_CARRYOVER_WALK: "3", FAIL_FORMS_WALK: "3" });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /NOT CHECKED: carry-over, forms, SEO, accessibility, widths, Safari, Firefox and phones, visual, live comparison and speed, because the store is login-only/);
+    assert.match(r.stdout, /QA, code review, security review and journeys all passed\./);
+    assert.doesNotMatch(r.stdout, /Not ready to hand over/);
+    for (const w of ["carry-over", "forms"]) assert.ok(pass().notRun.includes(`${w} (the store is login-only)`), JSON.stringify(pass().notRun));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("forms or carry-over finding the store login-only is confirmation enough: both only say so when live sent them to login", () => {
+  const { dir, deploy, pass } = setup();
+  try {
+    const r = deploy({ FAIL_FORMS_WALK: "3" });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /NOT CHECKED: forms, because the store is login-only/);
+    assert.ok(pass().notRun.includes("forms (the store is login-only)"), JSON.stringify(pass().notRun));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
