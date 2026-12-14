@@ -15,6 +15,13 @@
 // Prints the median of RUNS for each page and form factor. Exits 1 when the preview is slower
 // than live on score or LCP, so a worse result is the report, not a footnote. A run that
 // produces no result fails loudly; it is never counted as a pass.
+//
+// KB counts only the files both sides load, matched by path with the theme id ignored. Chrome
+// fetches the files a page preloads in its Link header as early hints, and in some Lighthouse runs
+// those read 0 bytes on live, while the preview (which arrives through a redirect) read its copies
+// in full. On one store that made the preview look about 350 KB heavier on every page (Dec 2026).
+// A file that read 0 bytes with a body in every run on either side is left out of both, and the
+// note says how many.
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,8 +30,72 @@ import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { landedElsewhere } from "./preview-session.mjs";
 import { speedPages } from "./page-list.mjs";
-import { execCli } from "../platform.mjs";
+import { execCli, isMain } from "../platform.mjs";
 
+/** A request's file, the same on live and preview: the page's own host dropped, the theme id and query ignored. */
+function fileKey(url, pageHost) {
+  const u = new URL(url);
+  return (u.host === pageHost ? "" : u.host) + u.pathname.replace(/\/t\/\d+\/assets\//, "/t/_/assets/");
+}
+
+/** One Lighthouse run's bytes per file. A file whose body came with 0 bytes on the wire is a size not reported. */
+export function fileSizes(report) {
+  const pageHost = new URL(report.finalDisplayedUrl || report.finalUrl).host;
+  const files = new Map();
+  for (const q of report.audits["network-requests"].details.items) {
+    if (!/^https?:/.test(q.url)) continue;
+    const k = fileKey(q.url, pageHost);
+    const f = files.get(k) || { bytes: 0, body: false };
+    f.bytes += q.transferSize || 0;
+    f.body ||= q.resourceSize > 0;
+    files.set(k, f);
+  }
+  for (const f of files.values()) f.reported = f.bytes > 0 || !f.body;
+  return files;
+}
+
+/** Each file's median over the runs that reported its size; null when no run did. */
+export function sideSizes(runs) {
+  const keys = new Set(runs.flatMap((r) => [...r.keys()]));
+  return new Map([...keys].map((k) => {
+    const seen = runs.map((r) => r.get(k)).filter((f) => f && f.reported).map((f) => f.bytes);
+    return [k, seen.length ? median(seen) : null];
+  }));
+}
+
+const kb = (n) => Math.round(n / 1024);
+
+/** Every file one side loaded whose size was reported: the page weight, for a live site that shares few files with the preview. */
+export const totalKb = (side) => kb([...side.values()].reduce((n, v) => n + (v || 0), 0));
+
+export function compareKb(live, prev) {
+  let l = 0, p = 0, unreported = 0;
+  const only = (a, b) => {
+    const ks = [...a.keys()].filter((k) => !b.has(k));
+    unreported += ks.filter((k) => a.get(k) === null).length;
+    const sized = ks.filter((k) => a.get(k) !== null);
+    return { files: sized.length, kb: kb(sized.reduce((n, k) => n + a.get(k), 0)) };
+  };
+  for (const [k, v] of live) {
+    if (!prev.has(k)) continue;
+    const w = prev.get(k);
+    if (v === null || w === null) { unreported++; continue; }
+    l += v; p += w;
+  }
+  const onlyPrev = only(prev, live), onlyLive = only(live, prev);
+  return { live: kb(l), prev: kb(p), unreported, onlyPrev, onlyLive };
+}
+
+export function kbNote(c) {
+  const files = (n) => `${n} file${n === 1 ? "" : "s"}`;
+  const lines = [`  KB: files both load, theme id ignored. Only the preview loads ${files(c.onlyPrev.files)} (${c.onlyPrev.kb} KB); only live loads ${files(c.onlyLive.files)} (${c.onlyLive.kb} KB).`];
+  if (c.unreported) lines.push(`  ${files(c.unreported)} left out of KB: they read 0 bytes, as files preloaded by early hints (Link header) can on live.`);
+  return lines;
+}
+
+const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+
+async function main() {
 const PREVIEW_RAW = process.env.PREVIEW_URL || process.argv[2];
 // Shopify's preview bar (about 370 KB, and it sometimes starts before the first paint) is never
 // served to real visitors, so it is hidden with pb=0; the preview redirect still costs ~800 ms
@@ -46,6 +117,9 @@ const PRELAUNCH = process.env.PRELAUNCH === "1";
 const COOKIE = process.env.PREVIEW_COOKIE || "";
 const RUNS = Number(process.env.RUNS || 5); // five: on one machine a live site swung from 55 to 87 between runs
 const dir = mkdtempSync(join(tmpdir(), "speed-walk-"));
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const SEO = join(ROOT, "design", "seo-pages.json");
+const PAGES = speedPages(existsSync(SEO) ? JSON.parse(readFileSync(SEO, "utf8")).pages || [] : [], process.env.SPEED_PAGES || "");
 
 // The storefront password (before launch): Lighthouse's --extra-headers Cookie is lost on Shopify's
 // preview redirect, which then sends the run to /password (one build measured an 82 KB password
@@ -85,28 +159,22 @@ async function lighthouse(url, desktop, i, cookie) {
   // login page under the page's name (7 Dec 2026); the password page did the same before launch.
   const elsewhere = landedElsewhere(url, finalUrl);
   if (elsewhere) throw new Error(`NOT CHECKED: ${url}: ${elsewhere}, so the score would be that page's`);
-  const reqs = r.audits["network-requests"].details.items;
   return {
     score: Math.round(r.categories.performance.score * 100),
     lcp: r.audits["largest-contentful-paint"].numericValue / 1000,
     tbt: r.audits["total-blocking-time"].numericValue,
     cls: r.audits["cumulative-layout-shift"].numericValue,
-    kb: Math.round(reqs.reduce((n, q) => n + (q.transferSize || 0), 0) / 1024),
+    files: fileSizes(r),
     finalUrl,
   };
 }
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const SEO = join(ROOT, "design", "seo-pages.json");
-const PAGES = speedPages(existsSync(SEO) ? JSON.parse(readFileSync(SEO, "utf8")).pages || [] : [], process.env.SPEED_PAGES || "");
 const at = (raw, path) => { const b = new URL(raw); const u = new URL(path, b.origin); for (const [k, v] of b.searchParams) if (!u.searchParams.has(k)) u.searchParams.set(k, v); return u.toString(); };
-
-const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 async function measure(url, desktop, cookie = "") {
   const runs = [];
   for (let i = 0; i < RUNS; i++) runs.push(await lighthouse(url, desktop, i, cookie));
   const pick = (k) => median(runs.map((r) => r[k]));
-  return { score: pick("score"), lcp: pick("lcp"), tbt: pick("tbt"), cls: pick("cls"), kb: pick("kb"), finalUrl: runs[0].finalUrl };
+  return { score: pick("score"), lcp: pick("lcp"), tbt: pick("tbt"), cls: pick("cls"), files: sideSizes(runs.map((r) => r.files)), finalUrl: runs[0].finalUrl };
 }
 
 let worse = false;
@@ -124,9 +192,14 @@ for (const desktop of [false, true]) {
     console.log(String(e.message || e));
     process.exit(1);
   }
+  // Before launch live is the old site: it shares few files with the preview, so KB is each side's whole page.
+  const cmp = compareKb(live.files, prev.files);
+  live.kb = PRELAUNCH ? totalKb(live.files) : cmp.live;
+  prev.kb = PRELAUNCH ? totalKb(prev.files) : cmp.prev;
   for (const [name, r] of [[PRELAUNCH ? "old site" : "live   ", live], ["preview", prev]]) {
     console.log(`${form}  ${name}  ${String(r.score).padStart(5)}  ${r.lcp.toFixed(1).padStart(6)}  ${String(Math.round(r.tbt)).padStart(7)}  ${r.cls.toFixed(3)}  ${String(r.kb).padStart(5)}`);
   }
+  if (!PRELAUNCH) for (const line of kbNote(cmp)) console.log(line);
   if (prev.score < live.score || prev.lcp > live.lcp) {
     if (PRELAUNCH) console.log(`  slower than the old site on ${form.trim()} (not a fail before launch: the old site is not a Shopify theme)`);
     else {
@@ -144,3 +217,6 @@ console.log("");
 console.log("\nThe preview bar is hidden (pb=0); the preview redirect (about 800 ms) still counts against the preview.");
 if (PRELAUNCH) console.log(`The store has not launched: "old site" is ${LIVE}, the client's current site, shown for comparison only.`);
 process.exit(worse ? 1 : 0);
+}
+
+if (isMain(import.meta.url)) main();
