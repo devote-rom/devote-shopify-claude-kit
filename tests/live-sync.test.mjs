@@ -83,3 +83,14 @@ test("a file git ignores is never written over", () => {
 test("the plan takes new and different files only", () => {
   assert.deepEqual(syncPlan(["a", "b", "c", "i"], ["a", "b", "i", "z"], (f) => f === "a", ["i"]), { added: ["c"], replaced: ["b"], left: ["i"], notOnLive: ["z"] });
 });
+
+test("a file that differs from live only in line endings or its final newline is not replaced", () => {
+  const crlf = "{% form %}\r\n{% endform %}\r\n";
+  const { dir, repo, sync } = setup({ ...REPO, "layout/theme.liquid": "new", "snippets/form.liquid": crlf }, { ...LIVE, "snippets/form.liquid": "{% form %}\n{% endform %}" });
+  try {
+    const r = sync();
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(readFileSync(join(repo, "snippets/form.liquid"), "utf8"), crlf);
+    assert.doesNotMatch(r.stdout, /snippets\/form\.liquid/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

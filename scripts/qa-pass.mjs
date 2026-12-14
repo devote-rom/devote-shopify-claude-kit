@@ -45,7 +45,7 @@ export function qaPassVerdict(pass, { codeHash, store, theme }) {
   if (!pass) return { ok: false, why: "no full QA pass on record for this code (run npm run deploy with no --skip-walks and no SKIP_QA, and get every check green)" };
   if (store && pass.store !== store) return { ok: false, why: `the QA pass is for ${pass.store}, not ${store}` };
   if (theme && String(pass.theme) !== String(theme)) return { ok: false, why: `the QA pass is for theme ${pass.theme}, not ${theme}` };
-  if (pass.codeHash !== codeHash) return { ok: false, why: "the code changed after its last full QA pass, so the checks did not see what would go live" };
+  if (![codeHash].flat().includes(pass.codeHash)) return { ok: false, why: "the code changed after its last full QA pass, so the checks did not see what would go live" };
   return { ok: true };
 }
 

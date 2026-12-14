@@ -41,6 +41,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cookieHeader, ignoreLockedProfiles, onPasswordPage, settledRead } from "./preview-session.mjs";
+import { LOGIN_ONLY_EXIT, loginOnly, loginOnlyLine } from "./login-only.mjs";
 import { withPreview } from "./seo-walk.mjs";
 import { imagesDone, pagesToCheck, settle } from "./visual-walk.mjs";
 import { pageFindings, widthsConfig } from "./widths-walk.mjs";
@@ -601,6 +602,8 @@ async function main() {
   writeFileSync(join(OUT, "report.md"), reportMd(results, { preview: RAW }) + "\n");
   const fails = results.filter((r) => r.fails?.length).length, unchecked = results.filter((r) => r.error).length;
   console.log(`\n${fails} FAIL, ${unchecked} not checked, ${results.length - fails - unchecked} the same as Chrome. Full report: parity/browsers/report.md`);
+  const missed = results.filter((r) => r.error).map((r) => ({ path: r.page, reason: r.error }));
+  if (loginOnly(missed, { failed: fails, checked: results.length - unchecked })) { console.log(loginOnlyLine("Safari, Firefox and phones", missed)); process.exit(LOGIN_ONLY_EXIT); }
   process.exit(fails || unchecked ? 1 : 0);
 }
 

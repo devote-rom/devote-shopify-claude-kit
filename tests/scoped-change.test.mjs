@@ -294,6 +294,18 @@ test("a file a render, section or content_for could reach through a variable nam
   assert.equal(section.full, false, "a variable render reaches snippets, not sections");
   const prose = plan([edit("snippets/badge.liquid", ["x"])], { "sections/main-blog.liquid": "<p>We render things for {{ shop.name }}</p>{% render 'shared-strip' %}" });
   assert.equal(prose.full, false, prose.why);
+  const notTags = {
+    "sections/main-blog.liquid": [
+      "{% comment %}\n  section so we assign the id\n{% endcomment %}",
+      "{% # render name %}",
+      '<div class="quick-shop\n  section\n  js-container">',
+      "{% for block in section.blocks %}{% render block %}{% endfor %}",
+      "{% liquid\n  render block\n%}",
+      "{% render 'shared-strip' %}",
+    ].join("\n"),
+  };
+  const plain = plan([edit("snippets/badge.liquid", ["x"])], notTags);
+  assert.equal(plain.full, false, `comments, a class list and {% render block %} draw no file by a variable name: ${plain.why}`);
 });
 
 test("any editor-owned file that differs from live takes the full run", () => {

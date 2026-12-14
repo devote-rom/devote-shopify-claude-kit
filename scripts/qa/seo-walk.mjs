@@ -22,6 +22,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyCookies, cookieHeader, mergeCookies, onLoginPage, onPasswordPage } from "./preview-session.mjs";
+import { LOGIN_ONLY_EXIT, loginOnly, loginOnlyLine } from "./login-only.mjs";
 import { isMain } from "../platform.mjs";
 import { pacedGoto, pacedFetch } from "./pace.mjs";
 import { pathList } from "./page-list.mjs";
@@ -465,7 +466,7 @@ async function main() {
   page.on("request", (r) => (["image", "media", "font"].includes(r.resourceType()) ? r.abort() : r.continue()));
   await applyCookies(page, base.toString());
 
-  const notChecked = [];
+  const notChecked = [], missed = [];
   async function visit(path) {
     const url = withPreview(path, base);
     const res = await pacedGoto(page, url, { waitUntil: "load", timeout: 90000 }).catch((e) => ({ error: e.message }));
@@ -483,7 +484,12 @@ async function main() {
   let paths = cfg.pages;
   if (!paths) {
     const home = await visit("/");
-    if (home.error) { console.log(`NOT CHECKED: the homepage did not load (${home.error})`); await browser.close(); process.exit(1); }
+    if (home.error) {
+      await browser.close();
+      const gate = [{ path: "/", reason: home.error }];
+      console.log(loginOnly(gate) ? loginOnlyLine("SEO", gate) : `NOT CHECKED: the homepage did not load (${home.error})`);
+      process.exit(loginOnly(gate) ? LOGIN_ONLY_EXIT : 1);
+    }
     paths = ["/"];
     for (const t of DEFAULT_TYPES.slice(1, -1)) {
       const hit = home.data.links.map((l) => new URL(l)).find((u) => u.hostname === base.hostname && pageTypeOf(u.pathname) === t);
@@ -496,7 +502,7 @@ async function main() {
   for (const path of paths) {
     const type = pageTypeOf(path);
     const r = await visit(path);
-    if (r.error || r.status !== 200) { notChecked.push(`${path}: ${r.error || `returned ${r.status}`}`); continue; }
+    if (r.error || r.status !== 200) { const why = r.error || `returned ${r.status}`; missed.push({ path, reason: why }); notChecked.push(`${path}: ${why}`); continue; }
     const d = r.data;
     const indexable = shouldIndex(type);
     const h1 = d.h1s[0]?.text || "";
@@ -513,6 +519,15 @@ async function main() {
       links: [],
     };
     pages.push({ path, type, title: d.title, description: indexable ? d.descriptions[0] : "", links: d.links, issues });
+  }
+
+  // Nothing could be read logged out, and the links and robots.txt of a login-only store say nothing
+  // about the pages behind its login.
+  if (!pages.length && notChecked.length === missed.length && loginOnly(missed)) {
+    await browser.close();
+    for (const n of notChecked) console.log(`NOT CHECKED  ${n}`);
+    console.log(loginOnlyLine("SEO", missed));
+    process.exit(LOGIN_ONLY_EXIT);
   }
 
   for (const [key, check] of [["title", "title"], ["description", "description"]]) {
@@ -568,6 +583,7 @@ async function main() {
   }
   const fails = all.filter((i) => i.level === "FAIL").length;
   console.log(`\n${fails} FAIL, ${all.length - fails} WARN${notChecked.length ? `, ${notChecked.length} not checked` : ""}. FAILs block the handover; WARNs go in the report.`);
+  if (notChecked.length === missed.length && loginOnly(missed, { failed: fails, checked: pages.length })) { console.log(loginOnlyLine("SEO", missed)); process.exit(LOGIN_ONLY_EXIT); }
   process.exit(fails || notChecked.length ? 1 : 0);
 }
 

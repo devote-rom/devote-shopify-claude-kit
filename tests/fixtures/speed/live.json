@@ -1,0 +1,13 @@
+{
+  "finalDisplayedUrl": "https://shop.example/",
+  "audits": { "network-requests": { "details": { "items": [
+    { "url": "https://shop.example/", "statusCode": 200, "transferSize": 100000, "resourceSize": 900000 },
+    { "url": "https://shop.example/cdn/shop/t/111/assets/styles.css?v=1", "statusCode": 200, "transferSize": 0, "resourceSize": 375000 },
+    { "url": "https://shop.example/cdn/shop/t/111/assets/vendors.js?v=1", "statusCode": 200, "transferSize": 0, "resourceSize": 370000 },
+    { "url": "https://shop.example/cdn/shop/t/111/assets/Inter.woff2?v=1", "statusCode": 200, "transferSize": 0, "resourceSize": 98000 },
+    { "url": "https://shop.example/cdn/shop/t/111/assets/app.js?v=1", "statusCode": 200, "transferSize": 20000, "resourceSize": 100000 },
+    { "url": "https://shop.example/cdn/shop/files/hero.jpg?width=750", "statusCode": 200, "transferSize": 40000, "resourceSize": 40000 },
+    { "url": "https://www.google.com/ccm/collect?random=1", "statusCode": 200, "transferSize": 0, "resourceSize": 0 },
+    { "url": "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==", "statusCode": 200, "transferSize": 0, "resourceSize": 37 }
+  ] } } }
+}

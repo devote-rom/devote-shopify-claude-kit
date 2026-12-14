@@ -11,9 +11,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { devLocales, devThemeVerdict, localeFiles } from "../scripts/dev-locales.mjs";
+import { hashFile } from "../scripts/theme-sync.mjs";
 import { pushesEditorFilesDirectly, startsThemeDev } from "../scripts/qa/ship-gate.mjs";
 
 const KIT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const inKit = existsSync(join(KIT, "install.sh")); // this file is also copied into brand repos
 const STORE = "acme.myshopify.com";
 const THEMES = JSON.stringify([
   { id: 1, name: "Live", role: "live" },
@@ -137,7 +139,8 @@ test("dev:locales run directly exits 1 with a message, never a silent pass", () 
   assert.match(r.stdout, /--theme/);
 });
 
-test("dev:locales is wired into package.json for every brand", () => {
+// package.json.example is the kit's; install.sh adds its scripts to the brand's package.json.
+test("dev:locales is wired into package.json for every brand", { skip: !inKit }, () => {
   const scripts = JSON.parse(readFileSync(join(KIT, "package.json.example"), "utf8")).scripts;
   assert.equal(scripts["dev:locales"], "node scripts/dev-locales.mjs");
 });
@@ -158,4 +161,37 @@ test("theme dev gets a note about locales; template, section and settings JSON s
     "shopify theme push --theme 3 --only 'sections/*.json'",
     "shopify theme push --theme 3 --only config/settings_data.json",
   ]) assert.equal(pushesEditorFilesDirectly(cmd), true, cmd);
+});
+
+test("dev:locales refuses a --theme or --store given twice with different values, and never pushes", () => {
+  const root = repo();
+  for (const argv of [["--theme", "3", "--theme", "4"], ["--theme", "3", "--store", STORE, "--store", "example.myshopify.com"]]) {
+    const cli = fakeCli();
+    const r = run(argv, { root, exec: cli.exec });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /was given 2 times.*Nothing was pushed/);
+    assert.equal(cli.calls.length, 0, "Shopify was not asked anything");
+  }
+  assert.equal(run(["--theme", "3", "--theme", "3"], { root, exec: fakeCli().exec }).code, 0, "the same value twice is one value");
+});
+
+// Without a record, the next deploy to the dev theme took the sent locales for editor changes and wrote
+// them over locale edits made since (Dec 2026).
+test("dev:locales records what it sent in that theme's editor baseline, and only there", () => {
+  const root = repo();
+  const file = join(root, ".editor-baseline.json");
+  writeFileSync(file, JSON.stringify({ 2: { "locales/fr.json": "st-theme" }, 3: { "locales/fr.json": "old", "templates/index.json": "kept" } }));
+  const r = run(["--theme", "3"], { root, exec: fakeCli().exec });
+  assert.equal(r.code, 0, r.out);
+  const after = JSON.parse(readFileSync(file, "utf8"));
+  assert.deepEqual(after[2], { "locales/fr.json": "st-theme" }, "another theme's baseline is untouched");
+  assert.equal(after[3]["templates/index.json"], "kept");
+  for (const f of localeFiles(root)) assert.equal(after[3][f], hashFile(join(root, f), 16), f);
+  // A rejected push records nothing, and a theme with no baseline does not get a partial one.
+  writeFileSync(file, JSON.stringify({ 3: { "locales/fr.json": "old" } }));
+  assert.equal(run(["--theme", "3"], { root, exec: fakeCli({ push: JSON.stringify({ theme: { errors: { "locales/fr.json": ["Invalid JSON"] } } }) }).exec }).code, 1);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { 3: { "locales/fr.json": "old" } });
+  writeFileSync(file, JSON.stringify({ 2: { "locales/fr.json": "st-theme" } }));
+  assert.equal(run(["--theme", "3"], { root, exec: fakeCli().exec }).code, 0);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { 2: { "locales/fr.json": "st-theme" } });
 });

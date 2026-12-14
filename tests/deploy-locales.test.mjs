@@ -127,3 +127,44 @@ test("the fast lane measures against live: a small fix on top of a bigger previe
     assert.deepEqual(pushed(), []);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// 9 Dec 2026: `--with-json --json a --json b --json c` pushed only c and still said the deploy was done.
+test("every --json is pushed, repeated or comma separated, and nothing unnamed goes with them", () => {
+  const { dir, repo, theme, deploy, pushed } = setup();
+  try {
+    const TEMPLATE = '{ "sections": {} }';
+    const names = ["page.a", "page.b", "product.c", "collection.d", "page.e"].map((n) => `templates/${n}.json`);
+    put(theme, Object.fromEntries(names.map((f) => [f, TEMPLATE])));
+    put(repo, Object.fromEntries(names.map((f) => [f, '{ "sections": { "new": {} } }'])));
+    const base = JSON.parse(readFileSync(join(repo, ".editor-baseline.json"), "utf8"));
+    for (const f of names) base[2][f] = editorHash(TEMPLATE);
+    writeFileSync(join(repo, ".editor-baseline.json"), JSON.stringify(base));
+    const r = deploy("--with-json", "--json", "templates/page.a.json", "--json", "templates/page.b.json,templates/product.c.json", "--json", "templates/collection.d.json");
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    for (const f of names.slice(0, 4)) assert.ok(pushed().includes(f), `${f} was not pushed:\n${r.stdout}`);
+    assert.ok(!pushed().includes("templates/page.e.json"), "a template not named with --json went up");
+    assert.ok(!pushed().includes("templates/index.json"), "a template not named with --json went up");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("every --page counts in the fast lane, repeated or comma separated", () => {
+  const { dir, deploy, pushed } = setup();
+  try {
+    const r = deploy("--small", "--page", "/", "--page", "/products/a,/products/b", "--page", "/products/a", "--page", "collections/c");
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /--small checks up to three pages/);
+    assert.deepEqual(pushed(), []);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a --json or --page followed by another flag stops the deploy instead of naming nothing", () => {
+  const { dir, deploy, pushed } = setup();
+  try {
+    for (const extra of [["--json", "--with-json"], ["--small", "--page", "--first-sync"]]) {
+      const r = deploy(...extra);
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.match(r.stdout, /is followed by --\w[\w-]*, another flag, not a value/);
+    }
+    assert.deepEqual(pushed(), []);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

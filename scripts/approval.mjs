@@ -18,6 +18,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { eolForms } from "./theme-sync.mjs";
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const APPROVAL = join(ROOT, ".release-approval.json");
@@ -45,7 +46,7 @@ export function approvalVerdict(approval, { codeHash, store }) {
   if (!approval) return { ok: false, why: "nobody has approved this work yet (no .release-approval.json)" };
   if (!approval.by) return { ok: false, why: "the approval does not say who approved it" };
   if (approval.store !== store) return { ok: false, why: `the approval is for ${approval.store}, not ${store}` };
-  if (approval.codeHash !== codeHash) return { ok: false, why: `the code changed after ${approval.by} approved it, so what they checked is not what would go live` };
+  if (![codeHash].flat().includes(approval.codeHash)) return { ok: false, why: `the code changed after ${approval.by} approved it, so what they checked is not what would go live` };
   return { ok: true };
 }
 
@@ -64,13 +65,23 @@ export function unknownLiveChanges(differing, known) {
   return differing.filter((f) => !known(f));
 }
 
-/** Whether these exact bytes have ever been committed in this repo. */
+/**
+ * Whether this content has ever been committed in this repo, line endings and a final newline aside:
+ * a file committed with CRLF (from a Live Sync) comes back from the theme with LF once pushed, and is
+ * still the repo's own. Binary files must match byte for byte.
+ */
 export function inGitHistory(path, { cwd = ROOT } = {}) {
-  try {
-    const blob = execFileSync("git", ["hash-object", path], { cwd, encoding: "utf8" }).trim();
-    execFileSync("git", ["cat-file", "-e", blob], { cwd, stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
+  const committed = (args, input) => {
+    try {
+      const blob = execFileSync("git", ["hash-object", ...args], { cwd, encoding: "utf8", input, stdio: [input ? "pipe" : "ignore", "pipe", "ignore"] }).trim();
+      execFileSync("git", ["cat-file", "-e", blob], { cwd, stdio: "ignore" });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (committed([path])) return true;
+  let forms;
+  try { forms = eolForms(path); } catch { return false; }
+  return forms.same.some((b) => !b.equals(forms.raw) && committed(["--stdin"], b));
 }

@@ -55,7 +55,10 @@ sync; commit it):
   is pushed. Review `git diff`, commit, deploy again.
 - You both changed the same file: their version goes in `.theme-incoming/` and nothing is pushed.
   Merge it into yours (keep both changes), delete `.theme-incoming/`, deploy again. Deploy refuses
-  while that folder has anything in it.
+  while that folder has anything in it. "Changed" counts uncommitted edits, and the same holds for
+  template, settings and locale files against `.editor-baseline.json`: deploy never writes the
+  theme's copy over a file of yours that differs from the last sync. Temp files an editor or
+  `shopify theme dev` left on the theme (`*.tmp.*`, `*~`, `*.swp`) are ignored.
 - The first deploy from a repo to a theme has no record to compare with. If nobody else has
   pushed to that theme (a fresh duplicate of live), `npm run deploy -- --first-sync`. If someone
   may have, `npm run deploy -- --pull` first: it brings in files the repo lacks and puts the
@@ -76,6 +79,15 @@ a handover is always a full one. With no `--domain`, deploy stops before pushing
 goes up without those checks. `npm run qa` fails (`scripts/qa/deploy-target.mjs`) and every
 session is told to ask for them until `--store`, `--theme` and `--domain` are all filled in. On a development store's live theme (see "Never, on any store")
 the same checks run on the live theme.
+
+A store open to logged-in customers only (a B2B dealer store) shows the walks, which run logged
+out, nothing but its login page. A walk that found the homepage (or every page it opened) sent to
+the login page, and nothing else wrong, says "the store is login-only" once and exits 3, and deploy
+lists it as NOT CHECKED: not passed, and not a failed handover, or the deploy could never pass on
+that store. The QA pass carries it to the person approving, who checks those pages by hand while
+logged in. Deploy accepts that only when the live comparison or speed walk, which open live too,
+found live sends guests to login as well; otherwise the preview may be the gate, and it fails. A
+public store with one customer-only page is not login-only: that page stays NOT CHECKED and fails.
 
 For a store that has not launched, put the storefront password in `.storefront-password` in the
 repo root (one line, gitignored by `install.sh`), or set `STOREFRONT_PASSWORD`. Until launch the
@@ -107,7 +119,7 @@ A report never rests on a `--skip-walks` deploy.
 
 A copy fix, or a few lines in one section, snippet or block live already runs, does not need every
 walk on every page. `npm run deploy -- --small --page /products/<handle>` (up to three pages, comma
-separated) pushes to the brand's usual preview theme, then runs the visual walk (390, 768, 1024 and
+separated, or `--page` repeated) pushes to the brand's usual preview theme, then runs the visual walk (390, 768, 1024 and
 1440px) and the accessibility walk (390 and 1440px) on those pages only. It takes 5 to 10 minutes
 instead of about an hour, stays inside Shopify's rate limit and uses no new theme slot.
 
@@ -176,6 +188,54 @@ no page walk opens it: deploy stops if a JSON one does not parse, and the output
 The QA pass lists every walk and page left out, approve prints that list, and approve and release
 refuse anything without a pass for this exact code, as with the fast lane. The handover says what was
 not checked.
+
+### The check ledger: a full deploy skips what already passed
+
+A full deploy used to run every walk on every page, even when the task touched one section and the
+other pages had passed the same checks the day before. A release of one new page took far longer than
+it should have (Rom, 10 Dec 2026). Now each page walk skips the pages that have not changed since it
+last passed on them (`scripts/check-ledger.mjs`).
+
+1. **What is recorded.** When a walk passes on a page, deploy writes it to `design/check-ledger.json`:
+   the walk, the page, when, the theme it ran on, and the hash of every theme file the page depends
+   on. Line endings do not count. Commit the file. Only deploy writes it: the ship gate refuses a hand
+   edit (rule 6). Delete it to check every page again.
+2. **What a page depends on.** Its own files: its template (from the path, a `?view=` suffix, or every
+   template of its kind when the page could be assigned any of them), the sections and blocks the
+   template lists, the snippets they render and the assets they load, all the way down. And the shared
+   files: `layout/`, the section groups, theme settings, everything those load, any file no template
+   reaches, and anything a script can fetch from any page: an alternate template drawn with another
+   layout or none (a quick view, a data view), any alternate of a kind nothing is assigned to (cart,
+   search), and a section a script names for the Section Rendering API. A page whose template cannot
+   be told depends on everything. A script that fetches a section by an id it builds at run time is
+   not seen.
+3. **What runs.** Each walk runs only on the pages with a changed file or no pass on record, and lists
+   every other page as `SKIPPED (unchanged since <walk> pass on <date>, theme <id>)`. A change to a
+   shared file reruns every page. A walk with nothing to run prints that every page was skipped and
+   why; it never prints as a pass. The QA pass lists the skipped pages, and approve prints them.
+4. **Locales.** A change that only adds text keys reruns the pages that print one of them. A changed
+   or removed value reruns every page, and so does a locale change this computer cannot compare (the
+   copy from the last pass is kept in `parity/ledger/`, which is not committed).
+5. **Never skipped.** Carry-over, forms and journeys, which are not page walks. SEO runs on all its
+   pages or none, because it compares pages with each other. Live comparison and speed also key on
+   live's copies of the same files, so a release to live reruns them; before launch they always run.
+   A pass is not used when it is 7 or more days old, from another store, from before launch, from
+   another address (myshopify.com or the real domain), or from another version of the walk, its
+   settings files (`design/a11y.json`, `design/visual.json` and the like) or its tools. The visual
+   walk also keys on this computer's approved screenshots, and checks a page again while it has
+   pictures waiting for a person. A deploy with a `*_TRY_CSS` or `*_TRY_JS` variable set does not use
+   the ledger at all.
+6. **What it cannot see.** Only theme files are hashed. A change in the store's content (a product
+   sold out, a menu link, a page's text, an app's settings) does not rerun a page; the 7-day limit is
+   the only guard. Warnings (SEO, moderate accessibility problems) are printed only when a page runs,
+   so a skipped page's warnings are in the deploy that last checked it. When the content changed in
+   a way the walks would see, run `npm run deploy -- --recheck-all`.
+7. **A merge conflict** in `design/check-ledger.json`: take either side
+   (`git checkout --ours design/check-ledger.json`). A file that cannot be read is treated as empty,
+   so the worst a stale side costs is a recheck.
+
+`npm run deploy -- --recheck-all` ignores the ledger and runs every walk on every page, and records the
+passes again. `--skip-walks`, `--small` and `--scoped` do not read or write it.
 
 ## Forms keep their destination
 
@@ -257,7 +317,9 @@ vendor the live theme tests, and finds text the live theme shows on some product
 `npm run a11y` runs axe-core against WCAG 2.2 A and AA on every page in `design/seo-pages.json`,
 at 390px and 1440px. Critical and serious problems fail the deploy; moderate and minor ones go
 in the handover report. An older theme that arrives with problems gets a baseline
-(`npm run a11y -- --write-baseline`, commit `scripts/qa/a11y-baseline.json`). Where the colours are the
+(`npm run a11y -- --write-baseline`, commit `scripts/qa/a11y-baseline.json`). It refuses while any
+page is NOT CHECKED: a page left out counts zero, so every problem it already has would fail once it
+can be checked. Where the colours are the
 client's brand, `design/a11y.json` with `{"contrast": "brand"}` makes contrast of 3:1 or more a WARN;
 below 3:1 still fails. A baseline's counts may only
 fall, and a rule that was clean stays clean. Fix the class, not the element: a missing button
@@ -345,6 +407,7 @@ npm run journeys                      # menus, phone drawer, search, filters, va
 npm run pages                         # find sold-out, sale, many-variant and long-title products, an empty collection; writes design/state-pages.json
 npm run deploy                        # the only push to the preview: QA, push, checks, then the review link
 npm run deploy -- --skip-walks        # while matching the design; never the deploy before a report
+npm run deploy -- --recheck-all       # every walk on every page, ignoring design/check-ledger.json
 npm run deploy -- --small --page /x   # fast lane: a copy fix or a few lines in one file, checks that page only
 npm run deploy -- --scoped            # middle lane: the walks a change can affect, on the pages that render it
 shopify theme pull --live             # Live Sync: allowed when the theme folders have nothing uncommitted
@@ -418,9 +481,10 @@ lock) gets `{% # hard-coded-ok: <why> %}` on its line or the line above; the rea
 
 `no-hard-coded-text.mjs` fails on a text node, an `alt`, `placeholder`, `title` or `aria-label`
 attribute, a string printed without `| t`, a worded `| default:` and a label passed to `render` or
-assigned as a literal, in `sections/`, `snippets/` and `blocks/`. It compares each file with the
-theme as it was first pulled (the repo's first commit), so text the theme already had passes and
-only what the build added fails. Files that page builders and apps write (PageFly, GemPages,
+assigned as a literal, in `sections/`, `snippets/` and `blocks/`. It compares each file with live
+as last synced: the theme as it was first pulled (the repo's first commit), with each file a later
+`Live Sync` commit changed taken from that commit, so text live already had passes and only what
+the build added fails. Files that page builders and apps write (PageFly, GemPages,
 Locksmith, the editor's generated blocks) are skipped, because their text is edited in that app.
 If the first commit is not the theme as downloaded (a fresh Horizon added in a later commit), record
 that commit once: `node scripts/qa/no-hard-coded-text.mjs --write-baseline --from <commit>`, and
@@ -1167,7 +1231,7 @@ This brand's own shape is in CLAUDE.md. The shape that works: a branch push buil
 person checks the review link and approves, `npm run release` puts it on the live theme, and the
 branch merges into main.
 
-`scripts/qa/ship-gate.mjs` enforces it as a `PreToolUse` hook on Bash, Write and Edit (wired in
+`scripts/qa/ship-gate.mjs` enforces it as a `PreToolUse` hook on Bash, PowerShell, Write and Edit (wired in
 `.claude/settings.json`) and denies the tool call for:
 
 1. **Publishing.** `theme publish`, `theme delete`, `--live`, `--allow-live`, `--publish`, the
@@ -1187,9 +1251,12 @@ branch merges into main.
 3. **A merge with no evidence.** It reads the PR and checks the three rules below.
 4. **A push that is not green.** `npm run qa` first. Bypass `SKIP_QA=1`, and say
    so if you use it. The git pre-push hook takes the same bypass (`SKIP_QA=1 git push`);
-   never `--no-verify`. A guard problem the theme already had when it was first pulled
-   (the repo's first commit, or the `from` commit in `hard-coded-text-baseline.json`) passes;
-   only problems the build adds fail. A push in another repo (plain `cd` and git steps, a git step's
+   never `--no-verify`. A guard problem live already had passes; only problems the build adds
+   fail. Live is the theme as first pulled (the repo's first commit, or the `from` commit in
+   `hard-coded-text-baseline.json`), with each file a later commit whose subject starts
+   `Live Sync` (not a merge) changed taken from that commit. A `Staging Sync` is not live. Commit
+   every pull of live as `Live Sync ...` and nothing else under that name: the task's own lines in
+   a `Live Sync` commit, a hand merge with live's change included, pass as live's. A push in another repo (plain `cd` and git steps, a git step's
    output through `2>&1 | tail -N` or `| head -N` included) is that repo's to gate.
 5. **An approval.** `npm run approve`, `scripts/approve.mjs`, or writing
    `.release-approval.json`. No bypass: an approval means a person looked.

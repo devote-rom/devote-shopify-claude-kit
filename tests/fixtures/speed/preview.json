@@ -1,0 +1,15 @@
+{
+  "finalDisplayedUrl": "https://shop.example/?pb=0",
+  "audits": { "network-requests": { "details": { "items": [
+    { "url": "https://shop.example/?preview_theme_id=222&pb=0", "statusCode": 302, "transferSize": 1000, "resourceSize": 0 },
+    { "url": "https://shop.example/?pb=0", "statusCode": 200, "transferSize": 101000, "resourceSize": 905000 },
+    { "url": "https://shop.example/cdn/shop/t/222/assets/styles.css?v=2", "statusCode": 200, "transferSize": 58000, "resourceSize": 375000 },
+    { "url": "https://shop.example/cdn/shop/t/222/assets/vendors.js?v=2", "statusCode": 200, "transferSize": 105000, "resourceSize": 370000 },
+    { "url": "https://shop.example/cdn/shop/t/222/assets/Inter.woff2?v=2", "statusCode": 200, "transferSize": 99000, "resourceSize": 98000 },
+    { "url": "https://shop.example/cdn/shop/t/222/assets/app.js?v=2", "statusCode": 200, "transferSize": 21000, "resourceSize": 100000 },
+    { "url": "https://shop.example/cdn/shop/files/hero.jpg?width=750", "statusCode": 200, "transferSize": 40000, "resourceSize": 40000 },
+    { "url": "https://shop.example/cdn/shop/t/222/assets/parts-finder.js?v=2", "statusCode": 200, "transferSize": 8000, "resourceSize": 23000 },
+    { "url": "https://www.google.com/ccm/collect?random=2", "statusCode": 200, "transferSize": 0, "resourceSize": 0 },
+    { "url": "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==", "statusCode": 200, "transferSize": 0, "resourceSize": 37 }
+  ] } } }
+}

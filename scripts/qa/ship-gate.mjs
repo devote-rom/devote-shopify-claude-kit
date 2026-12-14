@@ -1,6 +1,6 @@
 // Ship gate: what Claude may and may not do with a client's Shopify store.
 //
-// Wired as a PreToolUse hook on Bash (see .claude/settings.json). Reads the hook
+// Wired as a PreToolUse hook on Bash and PowerShell (see .claude/settings.json). Reads the hook
 // payload on stdin and enforces four rules:
 //
 //   1. PUBLISH: Claude never publishes a theme, never pushes to the live theme,
@@ -21,14 +21,16 @@
 //
 //   4. PUSH: git push must pass "npm run qa" first. A gate, not a block: pushing
 //      is Claude's to do, it just has to be green. Bypass: SKIP_QA=1, in front of the
-//      push (SKIP_QA=1 git push) or in the environment. A push in another repo is that repo's
+//      push (SKIP_QA=1 git push), exported before it (export SKIP_QA=1 && git push) or in
+//      the environment. A push in another repo is that repo's
 //      to gate, but only when the command is nothing but plain cd and git steps (a git step's
 //      output may go through 2>&1 and | tail or | head) and the repo shares neither the
 //      project's .git folder nor any of its remotes.
 //
 //   6. CHECKS HOLD: Claude never accepts its own screenshots (npm run visual -- --approve, or
 //      copying into design/visual-baseline/) and never writes .qa-pass.json, the record that
-//      every check passed. Only a full deploy writes it; approve and release require it.
+//      every check passed, or design/check-ledger.json, the record of which pages each walk
+//      passed on. Only a deploy writes them; approve and release require the QA pass.
 //
 //   5. APPROVAL: only a person approves work for the live theme (npm run approve,
 //      run in their own terminal after checking the review link). Claude never runs
@@ -51,7 +53,7 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, isAbsolute, join, relative, resolve, sep as pathSep } from "node:path";
 import { checkStore, storesInCommand } from "../dev-store.mjs";
-import { isMain } from "../platform.mjs";
+import { gitBashPath, isMain } from "../platform.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -61,7 +63,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 // because it writes live's files over the repo's; isLivePullOnly lets it through
 // when the theme folders have nothing uncommitted to lose.
 // A "!" in front is a git alias running a shell command (alias.x=!shopify theme publish).
-const CLI = String.raw`(?:^|[;&|\x60(!]|\s)(?:npx\s+|pnpm\s+dlx\s+|bunx\s+|yarn\s+)?shopify\s+theme\s+`;
+// A path in front (./node_modules/.bin/shopify, C:/.../shopify.cmd) still runs the CLI.
+const CLI = String.raw`(?:^|[;&|\x60({!/]|\s)(?:npx\s+|pnpm\s+dlx\s+|bunx\s+|yarn\s+)?shopify(?:\.(?:cmd|exe|ps1))?\s+theme\s+`;
 const PUBLISH = new RegExp(CLI + String.raw`(?:publish|delete)\b|--live\b|--allow-live\b`);
 // The short and less obvious spellings, which until 1.10.0 went through: push -l (--live),
 // -a (--allow-live) and -p or --publish (publishes the theme it pushed), dev -a, and pull -l.
@@ -118,23 +121,56 @@ export function withoutQuotedText(command) {
 }
 
 // Quotes and heredoc bodies are dropped only when no shell is invoked: a shell runs what they hold.
+const pushText = (command) => (SHELL_INVOKED.test(command) ? command : withoutQuotedText(withoutHeredocBodies(command)));
+
 function pushSteps(command) {
-  const cmd = SHELL_INVOKED.test(command) ? command : withoutQuotedText(withoutHeredocBodies(command));
-  return steps(cmd).map((s) => s.match(PUSH_STEP)).filter(Boolean);
+  return steps(pushText(command)).map((s) => s.match(PUSH_STEP)).filter(Boolean);
 }
 
 export function isGitPush(command) {
   return pushSteps(command).length > 0;
 }
 
+const EXPORTS_SKIP_QA = /^\s*export\s+SKIP_QA=1\s*$/;
+const SAME_SHELL = new Set(["&&", ";", "\n"]);
+// Another SKIP_QA, sudo or an env option (-i, -u) between SKIP_QA=1 and git can drop or change it.
+const DROPS_SKIP_QA = /SKIP_QA|\bsudo\b|\benv\s+-/;
+const CARRIES_SKIP_QA = new RegExp(String.raw`(?:^|\s)SKIP_QA=1\s(?![^]*(?:${DROPS_SKIP_QA.source}))`);
+
+/** Whether step i is export SKIP_QA=1 on its own between &&, ; or newlines: not piped, backgrounded or substituted. */
+const exportsSkipQa = (parts, i) =>
+  EXPORTS_SKIP_QA.test(parts[i]) && (i === 0 || SAME_SHELL.has(parts[i - 1])) && SAME_SHELL.has(parts[i + 1]);
+
 /**
- * Whether every push in the command carries SKIP_QA=1 in front of it (SKIP_QA=1 git push), the
- * bypass the deny message offers. Until 1.10.2 a prefixed push was not read as a push at all;
- * once it was, the gate only looked at its own environment, which Claude cannot set.
+ * Whether every push in the command carries SKIP_QA=1, the bypass the deny message offers: in front
+ * of it (SKIP_QA=1 git push), or exported by an earlier step (export SKIP_QA=1 && git push). Until
+ * 1.10.2 a prefixed push was not read as a push at all; once it was, the gate only looked at its own
+ * environment, which Claude cannot set. An export reached through && holds only along unbroken &&:
+ * a failed step before it skips it, and a ; or || after that still runs the push. It ends at a later
+ * step naming SKIP_QA, is not read when a shell is invoked (quoted text may be what runs), and does
+ * not reach a push through sudo or env -i or -u.
  */
 export function skipsQa(command) {
-  const pushes = pushSteps(command);
-  return pushes.length > 0 && pushes.every((m) => /(?:^|\s)SKIP_QA=1\s/.test(` ${m[1]}`));
+  const parts = stepsAndBreaks(pushText(command));
+  const readsExports = !SHELL_INVOKED.test(command);
+  let exported = false;
+  let onlyAlongAnd = false;
+  let pushes = 0;
+  for (let i = 0; i < parts.length; i += 2) {
+    if (onlyAlongAnd && parts[i - 1] !== "&&") exported = false;
+    const push = parts[i].match(PUSH_STEP);
+    if (!push) {
+      if (parts[i].includes("SKIP_QA")) {
+        exported = readsExports && exportsSkipQa(parts, i);
+        onlyAlongAnd = parts[i - 1] === "&&";
+      }
+      continue;
+    }
+    pushes++;
+    const inherited = exported && !DROPS_SKIP_QA.test(push[1]);
+    if (!CARRIES_SKIP_QA.test(` ${push[1]}`) && !inherited) return false;
+  }
+  return pushes > 0;
 }
 
 /** Steps split at control operators outside quotes, each with the operator that led into it. */
@@ -206,14 +242,12 @@ function shellWords(text) {
   return words;
 }
 
-/** A Git Bash drive path (/c/x) read as C:/x on Windows; any other path as it is. */
-const nativePath = (path) => (process.platform === "win32" ? path.replace(/^\/([A-Za-z])(?=\/|$)/, "$1:") : path);
 const lowerOnWindows = (s) => (process.platform === "win32" ? s.toLowerCase() : s);
 
 /** An existing directory's real path, or null. A relative path needs a known starting folder. */
 function realDir(path, from) {
   if (path === null) return null;
-  const native = nativePath(path);
+  const native = gitBashPath(path);
   if (!isAbsolute(native) && from === null) return null;
   try {
     const real = realpathSync.native(from === null ? native : resolve(from, native));
@@ -243,7 +277,7 @@ const isOutputFilter = ([cmd, ...args]) => (cmd === "tail" || cmd === "head") &&
  */
 function plainDir(word, from, viaCd) {
   if (!word || word.startsWith("-")) return null;
-  if (viaCd && !isAbsolute(nativePath(word)) && !/^\.\.?(?:[\\/]|$)/.test(word)) return null;
+  if (viaCd && !isAbsolute(gitBashPath(word)) && !/^\.\.?(?:[\\/]|$)/.test(word)) return null;
   return realDir(word, from);
 }
 
@@ -338,7 +372,7 @@ function remoteKey(value, base) {
   if (url && url[1].toLowerCase() !== "file") return tidy(url[2], url[3] ?? "");
   const scp = !/^[A-Za-z]:[\\/]/.test(v) && v.match(/^(?:[^@/:]+@)?([^/:]+):(?!\/\/)(.*)$/);
   if (scp) return tidy(scp[1], scp[2]);
-  const local = resolve(base, nativePath(v.replace(/^file:\/\//i, "")));
+  const local = resolve(base, gitBashPath(v.replace(/^file:\/\//i, "")));
   const real = realDir(local, null);
   return `path:${lowerOnWindows((real && commonGitDir(real)) || real || local)}`;
 }
@@ -402,7 +436,9 @@ export function pushesOutsideRoot(command, { root = ROOT, cwd, env = process.env
 // A shell in command position. If one is present, every character of the command
 // (heredoc bodies included) can still be executed, so the no-bypass rule keeps
 // reading the whole string.
-const SHELL_INVOKED = /(?:^|[;&|`(]|\s)(?:sh|bash|zsh|dash|ksh|eval|xargs|env)\s/;
+// PowerShell's own (iex, a nested powershell -c, cmd /c) count only where a command starts, so the
+// words in prose do not.
+const SHELL_INVOKED = /(?:^|[;&|`(]|\s)(?:sh|bash|zsh|dash|ksh|eval|xargs|env)(?:\s|$)|(?:^|[;&|({]\s*)(?:iex|invoke-expression|start-job|(?:pwsh|powershell)(?:\.exe)?\s+-|cmd(?:\.exe)?\s+\/{1,2}[ck])/;
 
 /**
  * Drop heredoc bodies from a command.
@@ -437,6 +473,47 @@ export function executablePart(command) {
   return SHELL_INVOKED.test(command) ? command : withoutHeredocBodies(command);
 }
 
+// PowerShell cmdlets (and their aliases) that write a file, as the bash program the rules know.
+const PS_AT_COMMAND = String.raw`(^|[;&|\n({]\s*)`;
+const PS_WRITERS = [
+  [String.raw`copy-item|cpi|copy|xcopy|robocopy|expand-archive`, "cp"],
+  [String.raw`move-item|mi|move|rename-item|rni|ren`, "mv"],
+  [String.raw`set-content|sc|add-content|ac|out-file|tee-object|invoke-webrequest|iwr|invoke-restmethod|irm`, "tee"],
+  [String.raw`new-item|ni`, "touch"],
+].map(([names, as]) => [new RegExp(PS_AT_COMMAND + String.raw`(?:${names})(?=\s|$)`, "g"), `$1${as}`]);
+// The word where a command starts, with quoted text matched first so that a ; or ( inside a string
+// (code in node -e) is passed over.
+const PS_COMMAND_WORD = new RegExp(String.raw`('[^']*'|"(?:\\.|[^"\\])*")|` + PS_AT_COMMAND + String.raw`([^\s;&|(){}'"]+)`, "g");
+
+/**
+ * A command from Claude Code's PowerShell tool, rewritten so the bash-shaped rules read it as
+ * PowerShell runs it. Wired on Bash only, every rule missed that tool on Windows (Dec 2026).
+ *
+ * - A here-string (@'...'@, @"..."@) is one quoted string: its body loses the quote marks it may hold.
+ * - A backslash is a plain character (a path separator), so it becomes / and escapes nothing.
+ * - The backtick is PowerShell's escape and line continuation, so it becomes the backslash.
+ * - Command names are not case-sensitive and may carry .cmd or .exe, so the word where a command
+ *   starts is lowercased, as is shopify anywhere, and the suffix is dropped from the programs the
+ *   rules name. Arguments keep their case: flags, branch names and code are case-sensitive.
+ * - $env:SKIP_QA='1' on its own is the bypass bash spells export SKIP_QA=1.
+ * - Copy-Item, Set-Content, Out-File and the like are read as cp, tee and touch.
+ *
+ * ; | && || and newlines separate steps as in bash, and the & call operator splits like a step break.
+ */
+export function fromPowerShell(command) {
+  let c = String(command)
+    .replace(/@(['"])[ \t]*\r?\n([^]*?)\r?\n\1@/g, (_, q, body) => q + body.replaceAll(q, "") + q)
+    .replace(/\\/g, "/")
+    .replace(/`/g, "\\")
+    .replace(PS_COMMAND_WORD, (all, quoted, at, word) => (quoted ? all : at + word.toLowerCase()))
+    .replace(/\bshopify\b/gi, "shopify")
+    .replace(/\b(shopify|npx|npm|pnpm|yarn|bunx|git|node|gh)\.(?:cmd|exe|ps1|bat)\b/gi, (_, name) => name.toLowerCase());
+  for (const [re, as] of PS_WRITERS) c = c.replace(re, as);
+  return c
+    .replace(/\$env:skip_qa\s*=\s*(['"]?)1\1(?=[ \t]*(?:;|\r?\n|&&|$))/gi, "export SKIP_QA=1")
+    .replace(/skip_qa/gi, "SKIP_QA");
+}
+
 /** Whether an environment in shopify.theme.toml turns on live, allow-live or publish. */
 function tomlGoesLive(root) {
   try { return TOML_GOES_LIVE.test(readFileSync(join(root, "shopify.theme.toml"), "utf8")); }
@@ -450,11 +527,14 @@ function stepGoesLive(step, root) {
 // A backslash at the end of a line continues the command, so join those first: otherwise a flag on
 // the next line is a step of its own and the short-flag check never sees it with its push.
 const joinContinuations = (cmd) => cmd.replace(/(?<!\\)((?:\\\\)*)\\\r?\n/g, "$1 ");
-const steps = (cmd) => joinContinuations(cmd).split(/&&|\|\||[;&|\n`]|\$\(/);
+const STEP_BREAK = /&&|\|\||[;&|\n`]|\$\(/;
+const steps = (cmd) => joinContinuations(cmd).split(STEP_BREAK);
+// The same steps with the separator between each pair kept: [step, separator, step, ...].
+const stepsAndBreaks = (cmd) => joinContinuations(cmd).split(new RegExp(`(${STEP_BREAK.source})`));
 
 // Programs that only read the quoted text they are given: a grep pattern, an echo, a commit message,
 // a PR body. rg reads a --pre program, so rg with --pre is not one of them.
-const READS_TEXT_ONLY = /^\s*(?:(?:grep|egrep|fgrep|echo|printf)\s|rg\s(?![^]*--pre\b)|git\s+(?:commit|log)\s|gh\s+(?:pr|issue)\s+(?:create|edit|comment)\s)/;
+const READS_TEXT_ONLY = /^\s*(?:(?:grep|egrep|fgrep|echo|printf|select-string|sls|write-output|write-host)\s|rg\s(?![^]*--pre\b)|git\s+(?:commit|log)\s|gh\s+(?:pr|issue)\s+(?:create|edit|comment)\s)/;
 const TEXT_FILTER = /^\s*(?:head|tail|wc)(?:\s+-?\w+)*\s*$/;
 // Where this scanner and bash could split quotes differently ($'...' escapes a quote, a # comment
 // ends at the line), or where text could be run ($(...), `...`), nothing counts as data.
@@ -716,13 +796,36 @@ const APPROVE = /(?:npm\s+run\s+approve\b|scripts\/approve\.mjs|release-approval
 // set by another step in the same command, so none of those leave the step exempt.
 const GIT_READ_OR_STAGE = new RegExp(String.raw`^\s*git\s+(?:(?:-C\s+` + OPT_VALUE + String.raw`|--no-pager)\s+)*(?:add|commit|diff|show|log|status|blame)\b`);
 const RUNS_A_PROGRAM = /alias\.|pager|--exec|GIT_CONFIG|GIT_EXEC_PATH|(?:^|[\s;&|(`])git\s(?:[^;&|\n]*\s)?config(?:\s|$)/i;
+// A step that only reads and prints makes no approval either (Dec 2026: `grep -n codeHash
+// scripts/approve.mjs` was denied). sed only in its print form, -n with line numbers, because its w
+// and e commands write and run; rg not with --pre, which runs a program. PowerShell's own readers too.
+// The sed form is the whole step: a second script (-e), a script file (-f) or -i after it writes or runs.
+const READER = String.raw`(?:cat|head|tail|wc|diff|grep|egrep|fgrep|type|get-content|gc|select-string|sls)(?:\s|$)|rg\s(?![^]*--pre\b)|sed\s+-n\s+(['"]?)[\d,$]+p\1(?:\s+[^\s;{}-][^\s;{}]*)*\s*$`;
+const READ_ONLY = new RegExp(String.raw`^\s*(?:${READER})`);
+// What a reader may pipe into: other readers and filters that only print. Not sort: -o writes and
+// --compress-program runs a program.
+const PIPE_READER = new RegExp(String.raw`^\s*(?:${READER}|(?:cut|select-object|select|out-string|measure-object|sort-object)(?:\s|$))`);
+// Text a step prints can still be run: by a shell or xargs, by $(...), `...` or <(...), or by a
+// program it is piped into. So a reader is exempt only with none of those, piping into readers only.
+// Outside quotes a reader step holds no redirect and no ( or {: in PowerShell (...), @(...) and
+// { } run what they hold.
+const RUNS_OUTPUT = /\$\(|`|<\(/;
+const runsNothing = (s) => !/[>({]/.test(withoutQuotedText(s));
+const pipesOnlyIntoReaders = (parts, i) => parts[i + 1] !== "|" ||
+  (PIPE_READER.test(parts[i + 2] ?? "") && runsNothing(parts[i + 2]) && pipesOnlyIntoReaders(parts, i + 2));
+// Folding stderr into stdout, or dropping it, writes no file.
+const STDERR_ONLY = /(^|\s)2>(?:&1|\/dev\/null|\$null)(?=\s|$|[;&|])/g;
+
 export function makesApproval(command) {
-  const cmd = executablePart(command);
+  const cmd = executablePart(command).replace(STDERR_ONLY, "$1");
   const scanned = (SHELL_INVOKED.test(command) ? cmd : withoutQuotedText(cmd)).replace(/--no-pager\b/g, "");
   const tainted = RUNS_A_PROGRAM.test(scanned);
-  const exempt = (s) => !tainted && GIT_READ_OR_STAGE.test(s) && !/>|--output\b/.test(s) && !RUNS_A_PROGRAM.test(s.replace(/--no-pager\b/g, ""));
+  const outputRuns = SHELL_INVOKED.test(command) || RUNS_OUTPUT.test(cmd);
+  const parts = stepsAndBreaks(cmd);
+  const gitExempt = (s) => !tainted && GIT_READ_OR_STAGE.test(s) && !/>|--output\b/.test(s) && !RUNS_A_PROGRAM.test(s.replace(/--no-pager\b/g, ""));
+  const readExempt = (s, i) => !outputRuns && READ_ONLY.test(s) && runsNothing(s) && pipesOnlyIntoReaders(parts, i);
   const asRun = (s) => s.replace(/\\(.)/g, "$1").replace(/["']/g, "");
-  return steps(cmd).some((s) => APPROVE.test(asRun(s)) && !exempt(s));
+  return parts.some((s, i) => i % 2 === 0 && APPROVE.test(asRun(s)) && !gitExempt(s) && !readExempt(s, i));
 }
 export function writesApprovalFile(filePath) {
   return /(^|\/)\.release-approval\.json$/.test(String(filePath || ""));
@@ -731,15 +834,16 @@ export function writesApprovalFile(filePath) {
 // Rule 6: the checks hold. A visual baseline is what a person accepted; the QA pass is what a full
 // deploy proved. Claude making either would let unchecked work through approve and release.
 const VISUAL_APPROVE = /(?:npm\s+run\s+visual\b[^;&|]*--approve\b|visual-walk\.mjs\b[^;&|]*--approve\b)/;
-const BASELINE_WRITE = /(?:\b(?:cp|mv|rsync|ditto|install|ln|tee)\b[^;&|]*visual-baseline|>\s*\S*visual-baseline)/;
-const PASS_WRITE = /(?:\b(?:cp|mv|rsync|ditto|install|ln|tee|touch|sed\s+-i|perl\s+-p?i)\b[^;&|]*\.qa-pass\.json|>\s*\S*\.qa-pass\.json|writeFileSync[^;]*qa-pass|qa-pass\.mjs[^;&|]*writeQaPass)/;
+const BASELINE_WRITE = /(?:\b(?:cp|mv|rsync|ditto|install|ln|tee)\b[^;&|]*visual-baseline|>\s*\S*visual-baseline|(?:[Ww]rite[Aa]ll\w+|[Aa]ppend[Aa]ll\w+)[^;]*visual-baseline)/;
+const PASS_WRITE = /(?:\b(?:cp|mv|rsync|ditto|install|ln|tee|touch|sed\s+-i|perl\s+-p?i)\b[^;&|]*\.qa-pass\.json|>\s*\S*\.qa-pass\.json|(?:writeFileSync|[Ww]rite[Aa]ll\w+|[Aa]ppend[Aa]ll\w+)[^;]*qa-pass|qa-pass\.mjs[^;&|]*writeQaPass)/;
+const LEDGER_WRITE = /(?:\b(?:cp|mv|rsync|ditto|install|ln|tee|touch|sed\s+-i|perl\s+-p?i)\b[^;&|]*check-ledger\.json|>\s*\S*check-ledger\.json|(?:writeFileSync|[Ww]rite[Aa]ll\w+|[Aa]ppend[Aa]ll\w+)[^;]*check-ledger|check-ledger\.mjs[^;&|]*(?:writeLedger|recordPages))/;
 export function bypassesChecks(command) {
   const c = executablePart(command);
-  return VISUAL_APPROVE.test(c) || BASELINE_WRITE.test(c) || PASS_WRITE.test(c);
+  return VISUAL_APPROVE.test(c) || BASELINE_WRITE.test(c) || PASS_WRITE.test(c) || LEDGER_WRITE.test(c);
 }
 export function writesCheckRecord(filePath) {
-  const f = String(filePath || "");
-  return /(^|\/)\.qa-pass\.json$/.test(f) || /(^|\/)design\/visual-baseline\//.test(f) || /(^|\/)parity\/visual\/pending\.json$/.test(f);
+  const f = String(filePath || "").replace(/\\/g, "/");
+  return /(^|\/)\.qa-pass\.json$/.test(f) || /(^|\/)design\/visual-baseline\//.test(f) || /(^|\/)parity\/visual\/pending\.json$/.test(f) || /(^|\/)design\/check-ledger\.json$/.test(f);
 }
 
 export function mergeTargets(command) {
@@ -786,7 +890,9 @@ function main() {
     const parsed = JSON.parse(payload);
     const input = parsed?.tool_input ?? {};
     command = input.command ?? "";
-    filePath = input.file_path ?? input.notebook_path ?? "";
+    if (parsed?.tool_name === "PowerShell") command = fromPowerShell(command);
+    // A Windows path (D:\repo\.qa-pass.json) is read like a slash path by every rule below.
+    filePath = String(input.file_path ?? input.notebook_path ?? "").replace(/\\/g, "/");
     cwd = typeof parsed?.cwd === "string" && parsed.cwd ? parsed.cwd : undefined;
   } catch {
     // An unparseable payload must not silently permit a publish. Fail closed on
@@ -812,8 +918,9 @@ function main() {
     deny(
       "BLOCKED. Claude never accepts its own screenshots and never writes the QA pass. " +
       "Changed pictures are approved by the person who approves the release (npm run approve " +
-      "lists them and asks for --pictures-checked), and .qa-pass.json is written only by a " +
-      "full npm run deploy with every check green.\n\n" +
+      "lists them and asks for --pictures-checked), .qa-pass.json is written only by a " +
+      "full npm run deploy with every check green, and design/check-ledger.json only by deploy " +
+      "as each walk passes (delete it to check every page again).\n\n" +
       "Run npm run deploy without --skip-walks or SKIP_QA, fix what fails, and give the person " +
       "the review link and the list of changed pictures."
     );

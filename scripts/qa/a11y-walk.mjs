@@ -15,12 +15,15 @@
 // count that went up. The backlog may only fall.
 // A brand's own colours are the client's: design/a11y.json {"contrast": "brand"} makes colour contrast
 // of 3:1 or more a WARN. Below 3:1, or a ratio axe could not give, still FAILs.
-// A page that could not be loaded or checked is NOT CHECKED and exits 1: it is never a pass.
+// A page that could not be loaded or checked is NOT CHECKED and exits 1: it is never a pass. A store
+// open to logged-in customers only exits 3 instead (scripts/qa/login-only.mjs), and --write-baseline
+// refuses while any page is NOT CHECKED.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyCookies, ignoreLockedProfiles, onLoginPage, onPasswordPage } from "./preview-session.mjs";
+import { LOGIN_ONLY_EXIT, loginOnly, loginOnlyLine } from "./login-only.mjs";
 import { isMain } from "../platform.mjs";
 import { pageTypeOf, withPreview } from "./seo-walk.mjs";
 import { pageList, statusOk } from "./page-list.mjs";
@@ -127,16 +130,17 @@ async function main() {
 
   const options = existsSync(OPTIONS) ? JSON.parse(readFileSync(OPTIONS, "utf8")) : {};
   const baseline = existsSync(BASELINE) ? JSON.parse(readFileSync(BASELINE, "utf8")) : {};
-  const notChecked = [];
+  const notChecked = [], missed = [];
+  const miss = (path, label, reason) => { missed.push({ path, reason }); notChecked.push(`${path}${label ? ` (${label})` : ""}: ${reason}`); };
   const results = {};
   for (const path of pages) {
-    if (/FILL-IN/.test(path)) { notChecked.push(`${path}: fill in a real URL in design/seo-pages.json`); continue; }
+    if (/FILL-IN/.test(path)) { miss(path, "", "fill in a real URL in design/seo-pages.json"); continue; }
     let summary = {};
     for (const [label, width, height] of WIDTHS) {
       const res = await page.setViewport({ width, height })
         .then(() => pacedGoto(page, withPreview(path, base), { waitUntil: "load", timeout: 90000 })).catch((e) => ({ error: e.message }));
-      if (!res || res.error || !statusOk(path, res.status())) { notChecked.push(`${path} (${label}): ${res?.error || `returned ${res?.status?.()}`}`); summary = null; break; }
-      if (onPasswordPage(page.url())) { notChecked.push(`${path} (${label}): the store password page came back, not the page (set .storefront-password or STOREFRONT_PASSWORD)`); summary = null; break; }
+      if (!res || res.error || !statusOk(path, res.status())) { miss(path, label, res?.error || `returned ${res?.status?.()}`); summary = null; break; }
+      if (onPasswordPage(page.url())) { miss(path, label, "the store password page came back, not the page (set .storefront-password or STOREFRONT_PASSWORD)"); summary = null; break; }
       await new Promise((ok) => setTimeout(ok, 1000)); // app widgets that render after load
       const violations = await page.evaluate(async (src, tags) => {
         // Shopify's preview bar is never served to visitors.
@@ -145,8 +149,8 @@ async function main() {
         const r = await window.axe.run(document, { runOnly: { type: "tag", values: tags }, resultTypes: ["violations"] });
         return r.violations.map((v) => ({ id: v.id, impact: v.impact, help: v.help, nodes: v.nodes.map((n) => ({ target: n.target, contrast: (n.any || []).map((c) => c.data?.contrastRatio).find((r) => typeof r === "number") })) }));
       }, axeSource, TAGS).catch((e) => ({ error: e.message }));
-      if (violations.error) { notChecked.push(`${path} (${label}): axe did not run (${violations.error})`); summary = null; break; }
-      if (onLoginPage(page.url(), path)) { notChecked.push(`${path} (${label}): the store's login page came back, not the page (the store is open to logged-in customers only)`); summary = null; break; }
+      if (violations.error) { miss(path, label, `axe did not run (${violations.error})`); summary = null; break; }
+      if (onLoginPage(page.url(), path)) { miss(path, label, "the store's login page came back, not the page (the store is open to logged-in customers only)"); summary = null; break; }
       summary = merge(summary, summarise(violations));
     }
     if (summary) results[path] = summary;
@@ -154,6 +158,13 @@ async function main() {
   await browser.close().catch(() => {});
 
   if (writeBaseline) {
+    // A page left out of the baseline would have a count of zero, so every problem it already has
+    // would FAIL once it can be checked: an empty baseline was written on a login-gated store (Dec 2026).
+    if (notChecked.length) {
+      console.log(`Not writing ${BASELINE}: ${notChecked.length} page${notChecked.length === 1 ? " was" : "s were"} NOT CHECKED, and a baseline must count every page. Fix these, then run it again:`);
+      for (const n of notChecked) console.log(`  ${n}`);
+      process.exit(1);
+    }
     const out = {};
     for (const [path, s] of Object.entries(results)) {
       const t = pageTypeOf(path);
@@ -180,6 +191,7 @@ async function main() {
     for (const n of notChecked) console.log(`  ${n}`);
   }
   console.log(`\n${fails} FAIL, ${warns} WARN, ${notChecked.length} not checked (WCAG 2.2 AA, phone and desktop). FAILs block the handover.`);
+  if (loginOnly(missed, { failed: fails, checked: Object.keys(results).length })) { console.log(loginOnlyLine("accessibility", missed)); process.exit(LOGIN_ONLY_EXIT); }
   process.exit(fails || notChecked.length ? 1 : 0);
 }
 

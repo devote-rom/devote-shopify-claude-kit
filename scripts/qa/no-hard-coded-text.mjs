@@ -19,9 +19,11 @@
 // punctuation, numbers, symbols, entities like &nbsp; or a separator; a line carrying, or following
 // a line carrying, {% # hard-coded-ok: <why> %}. The marker needs a reason.
 //
-// Only text the build added fails. Each file is compared with the theme as it was first pulled:
-// the repo's first commit, or scripts/qa/hard-coded-text-baseline.json when it exists. A string
-// that file already had (as often as it had it) is inherited and passes. A new file has none.
+// Only text the build added fails. Each file is compared with live as last synced: the theme as it
+// was first pulled (the repo's first commit, or scripts/qa/hard-coded-text-baseline.json when it
+// exists), with each file a later Live Sync commit changed read from that commit
+// (scripts/live-synced.mjs). A string that file already had (as often as it had it) is inherited
+// and passes. A new file has none.
 // If the first commit is not the theme as downloaded (the build started from a fresh theme added
 // later), record that commit instead, never the working copy:
 //   node scripts/qa/no-hard-coded-text.mjs --write-baseline --from <commit that added the theme>
@@ -29,7 +31,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isMain } from "../platform.mjs";
+import { liveSyncedSources } from "../live-synced.mjs";
+import { isMain, oneFlagOrStop } from "../platform.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const BASE = join(ROOT, "scripts", "qa", "hard-coded-text-baseline.json");
@@ -217,9 +220,11 @@ export function themeFiles(root) {
 const GIT_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
 const git = (args, input) => execFileSync("git", args, { cwd: ROOT, input, env: GIT_ENV, maxBuffer: 256 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"] });
 
-// Each file's contents at a commit (null where the file did not exist), in one git call.
+// Each file's contents at a commit (null where the file did not exist), in one git call. `ref` is
+// one commit for every file, or a function giving each file's own.
 function readAt(ref, files) {
-  const buf = git(["cat-file", "--batch"], files.map((f) => `${ref}:./${f}`).join("\n") + "\n");
+  const at = typeof ref === "function" ? ref : () => ref;
+  const buf = git(["cat-file", "--batch"], files.map((f) => `${at(f)}:./${f}`).join("\n") + "\n");
   const out = {};
   let pos = 0;
   for (const f of files) {
@@ -242,6 +247,20 @@ function baselineFrom(ref, files) {
   return { from: sha, files: counts };
 }
 
+// The baseline's counts, with each file a Live Sync after its from commit changed counted as that
+// commit has it: live as last synced. `synced` is the newest Live Sync used, if any.
+function withLiveSyncs(base, files) {
+  const { sources, syncs } = liveSyncedSources(git, base.from, DIRS);
+  const moved = files.filter((f) => sources.has(f) && sources.get(f) !== base.from);
+  const at = moved.length ? readAt((f) => sources.get(f) || base.from, moved) : {};
+  const counts = { ...base.files };
+  for (const f of moved) {
+    if (sources.get(f) && at[f] != null) counts[f] = countKeys(findHardCoded(at[f]));
+    else delete counts[f];
+  }
+  return { ...base, files: counts, synced: syncs[syncs.length - 1] };
+}
+
 function firstCommit() {
   const roots = git(["rev-list", "--max-parents=0", "HEAD"]).toString().trim().split("\n");
   return roots[roots.length - 1];
@@ -258,8 +277,7 @@ function main() {
   let base;
   try {
     if (args.includes("--write-baseline")) {
-      const fromIdx = args.indexOf("--from");
-      const ref = fromIdx >= 0 ? args[fromIdx + 1] : firstCommit();
+      const ref = args.includes("--from") ? oneFlagOrStop("--from", args) : firstCommit();
       base = baselineFrom(ref, files);
       writeFileSync(BASE, JSON.stringify({ from: base.from, note: "Hard-coded text the theme had when it was first pulled. Written from that commit, never from the working copy.", files: base.files }, null, 2) + "\n");
       console.log(`  wrote ${BASE} from ${base.from.slice(0, 7)}. Commit it.`);
@@ -272,6 +290,14 @@ function main() {
     console.log(`  no-hard-coded-text: could not read the theme as first pulled (${String(e.stderr || e.message).trim().split("\n")[0]}), so nothing was checked`);
     process.exit(1);
   }
+  // A baseline file is read without git. If git cannot list the Live Syncs after it (a shallow
+  // clone), its counts stand alone: stricter, so nothing is hidden, and the failure says why.
+  let noSyncs = "";
+  try {
+    base = withLiveSyncs(base, files);
+  } catch (e) {
+    noSyncs = String(e.stderr || e.message).trim().split("\n")[0];
+  }
 
   const problems = [];
   for (const f of files) {
@@ -280,7 +306,8 @@ function main() {
   }
   if (!problems.length) return;
   for (const p of problems) console.log("  " + p);
-  console.log(`  ${problems.length} hard-coded string${problems.length === 1 ? "" : "s"} a merchant cannot edit (compared with ${base.from.slice(0, 7)}, the theme as first pulled).`);
+  console.log(`  ${problems.length} hard-coded string${problems.length === 1 ? "" : "s"} a merchant cannot edit (compared with ${base.synced ? `${base.synced.slice(0, 7)}, live as last synced` : `${base.from.slice(0, 7)}, the theme as first pulled`}).`);
+  if (noSyncs) console.log(`  Live Sync commits were not counted, so text live has since gained counts too (${noSyncs}).`);
   console.log("  Move each into a section or block setting, a theme setting, or a locale key with | t (DEVOTE-KIT.md, \"Nothing Is Hard-Coded\").");
   console.log("  A deliberate exception gets {% # hard-coded-ok: <why> %} on its line. If these files came with the theme, see this guard's header.");
   process.exit(1);
