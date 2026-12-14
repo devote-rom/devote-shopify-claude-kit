@@ -119,13 +119,35 @@ test("onPasswordPage: the storefront password page is never a page that was chec
   assert.equal(onPasswordPage("https://some-store.example/"), false);
 });
 
+test("onPasswordPage: a market's password page is the password page too", () => {
+  assert.equal(onPasswordPage("https://some-store.example/en-au/password"), true);
+  assert.equal(onPasswordPage("https://some-store.example/fr/password/"), true);
+  assert.equal(onPasswordPage("https://some-store.example/zh-hans/password"), true);
+  assert.equal(onPasswordPage("https://some-store.example/en-au-x/password"), true);
+  assert.equal(onPasswordPage("https://some-store.example/pages/en-au/password"), false);
+  assert.match(landedElsewhere("https://example.com/products/x?preview_theme_id=1", "https://example.com/en-au/password"), /password page came back/);
+});
+
+test("onLoginPage: an account page or a page named account that lands on login is not the page asked for", () => {
+  const L = "https://example.com/account/login";
+  assert.equal(onLoginPage(L, "/account/register"), true);
+  assert.equal(onLoginPage(L, "/pages/account"), true);
+  assert.equal(onLoginPage(L, "/account"), true);
+  assert.equal(onLoginPage("https://example.com/zh-hans/account/login", "/pages/x"), true);
+  assert.equal(onLoginPage("https://example.com/en-au-x/account/login", "/pages/x"), true);
+  assert.equal(landedElsewhere("https://example.com/pages/x", "https://example.com/zh-hans/pages/x"), "", "a market redirect is still the page");
+  assert.equal(onLoginPage("https://example.com/account/register", "/account/register"), false);
+  assert.equal(onLoginPage("https://example.com/account/login/", "/account/login?x=1"), false);
+  assert.equal(onLoginPage("https://example.com/en-au/account/login", "/account/login"), false, "the login page asked for, behind a market redirect");
+  assert.equal(onLoginPage("https://shopify.com/1/account", "/account/login"), false, "the login page asked for, on new customer accounts");
+});
+
 test("onLoginPage: the login page standing in for another page, never an account page that was asked for", () => {
   const L = "https://example.com/account/login";
   assert.equal(onLoginPage(L, "/collections"), true);
   assert.equal(onLoginPage("https://example.com/en-au/account/login?return_url=%2F", "/"), true);
   assert.equal(onLoginPage("https://example.com/customer_authentication/redirect", "/cart"), true);
   assert.equal(onLoginPage(L, "/account/login"), false);
-  assert.equal(onLoginPage(L, "/account"), false);
   assert.equal(onLoginPage("https://example.com/collections", "/collections"), false);
   assert.equal(onLoginPage("https://example.com/pages/account/login-help", "/"), false);
   assert.equal(onLoginPage("not a url", "/"), false);

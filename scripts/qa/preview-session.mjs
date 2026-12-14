@@ -67,8 +67,12 @@ export async function unlock(origin, password) {
  * store is shut and the cookie is missing or stale. A walk must report that page as NOT CHECKED,
  * never measure it and pass.
  */
+const MARKET = String.raw`(\/[a-z]{2,3}(-[a-z0-9]{1,8})*)?`;
+const PASSWORD_PATH = new RegExp(String.raw`^${MARKET}\/password\/?$`, "i");
+const LOGIN_PATH = new RegExp(String.raw`^${MARKET}\/(account\/login\/?$|customer_authentication\/)`, "i");
+
 export function onPasswordPage(url) {
-  try { return /^\/password\/?$/.test(new URL(String(url)).pathname); } catch { return false; }
+  try { return PASSWORD_PATH.test(new URL(String(url)).pathname); } catch { return false; }
 }
 
 /**
@@ -77,10 +81,10 @@ export function onPasswordPage(url) {
  * measure the login page under the other page's name (a B2B store, Dec 2026).
  */
 export function onLoginPage(url, asked = "/") {
-  if (/(^|\/)account(\/|$|\?)/.test(String(asked))) return false;
   try {
     const u = new URL(String(url));
-    return /(^|\/)account\/login\/?$/.test(u.pathname) || /(^|\/)customer_authentication\//.test(u.pathname) || (u.hostname === "shopify.com" && /\/(auth|account)/.test(u.pathname));
+    if (LOGIN_PATH.test(new URL(String(asked), u).pathname)) return false;
+    return LOGIN_PATH.test(u.pathname) || (u.hostname === "shopify.com" && /\/(auth|account)/.test(u.pathname));
   } catch { return false; }
 }
 
