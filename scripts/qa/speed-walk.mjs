@@ -29,6 +29,7 @@ import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { landedElsewhere } from "./preview-session.mjs";
+import { LOGIN_ONLY_EXIT, loginOnly, loginOnlyLine } from "./login-only.mjs";
 import { speedPages } from "./page-list.mjs";
 import { execCli, isMain } from "../platform.mjs";
 
@@ -177,7 +178,8 @@ async function measure(url, desktop, cookie = "") {
   return { score: pick("score"), lcp: pick("lcp"), tbt: pick("tbt"), cls: pick("cls"), files: sideSizes(runs.map((r) => r.files)), finalUrl: runs[0].finalUrl };
 }
 
-let worse = false;
+let worse = false, measured = 0;
+const missed = [];
 console.log(`Median of ${RUNS} Lighthouse runs each, on ${PAGES.join(", ")}\n`);
 for (const path of PAGES) {
 console.log(`${path}\nform     page     score   LCP s   TBT ms   CLS     KB`);
@@ -187,6 +189,15 @@ for (const desktop of [false, true]) {
   let live, prev;
   try {
     live = await measure(LIVE_P, desktop);
+  } catch (e) {
+    console.log(String(e.message || e));
+    // live sent to its login page: the store is open to logged-in customers only, so nothing on this page can be measured
+    const miss = { path, reason: String(e.message || e) };
+    if (!loginOnly([miss])) process.exit(1);
+    missed.push(miss);
+    break;
+  }
+  try {
     prev = await measure(PREVIEW_P, desktop, COOKIE);
   } catch (e) {
     console.log(String(e.message || e));
@@ -200,6 +211,7 @@ for (const desktop of [false, true]) {
     console.log(`${form}  ${name}  ${String(r.score).padStart(5)}  ${r.lcp.toFixed(1).padStart(6)}  ${String(Math.round(r.tbt)).padStart(7)}  ${r.cls.toFixed(3)}  ${String(r.kb).padStart(5)}`);
   }
   if (!PRELAUNCH) for (const line of kbNote(cmp)) console.log(line);
+  measured++;
   if (prev.score < live.score || prev.lcp > live.lcp) {
     if (PRELAUNCH) console.log(`  slower than the old site on ${form.trim()} (not a fail before launch: the old site is not a Shopify theme)`);
     else {
@@ -216,6 +228,11 @@ console.log("");
 }
 console.log("\nThe preview bar is hidden (pb=0); the preview redirect (about 800 ms) still counts against the preview.");
 if (PRELAUNCH) console.log(`The store has not launched: "old site" is ${LIVE}, the client's current site, shown for comparison only.`);
+if (missed.length) {
+  if (worse || !loginOnly(missed, { checked: measured })) process.exit(1);
+  console.log(loginOnlyLine("speed", missed));
+  process.exit(LOGIN_ONLY_EXIT);
+}
 process.exit(worse ? 1 : 0);
 }
 

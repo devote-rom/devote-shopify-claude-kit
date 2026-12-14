@@ -21,8 +21,9 @@ import {
   pushesOutsideRoot,
   isLivePullOnly,
   themeFoldersDirty,
+  fromPowerShell,
 } from "../scripts/qa/ship-gate.mjs";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -857,4 +858,212 @@ test("rule 2a: editor JSON never goes out through a direct push", () => {
   assert.equal(pushesEditorFilesDirectly("cd /tmp/x && shopify theme push --theme 1 --nodelete --path ."), true);
   assert.equal(pushesEditorFilesDirectly("shopify theme push --theme 1 --only assets/acme.css"), false);
   assert.equal(pushesEditorFilesDirectly("npm run deploy -- --with-json"), false);
+});
+
+// Dec 2026: on Windows Claude Code also has a PowerShell tool, and the gate was wired on Bash only, so
+// a publish, a live push or an approval sent through PowerShell met no rule at all.
+const gatePath = fileURLToPath(new URL("../scripts/qa/ship-gate.mjs", import.meta.url));
+const runGate = (tool_name, tool_input, env = GIT_ENV) =>
+  spawnSync(process.execPath, [gatePath], { input: JSON.stringify({ tool_name, tool_input }), env, encoding: "utf8" });
+
+test("PowerShell: the gate is wired on the PowerShell tool wherever it is wired on Bash", () => {
+  const kit = fileURLToPath(new URL("../", import.meta.url));
+  const tools = (entry) => String(entry.matcher).split("|");
+  const example = join(kit, ".claude", "settings.json.example");
+  if (existsSync(example)) {
+    const pre = JSON.parse(readFileSync(example, "utf8")).hooks.PreToolUse;
+    const gated = pre.filter((e) => JSON.stringify(e).includes("ship-gate.mjs")).flatMap(tools);
+    assert.ok(gated.includes("Bash") && gated.includes("PowerShell"), gated.join(","));
+  }
+  const plugin = join(kit, "hooks", "hooks.json");
+  if (existsSync(plugin)) {
+    const pre = JSON.parse(readFileSync(plugin, "utf8")).hooks.PreToolUse;
+    const required = pre.filter((e) => JSON.stringify(e).includes("kit-required")).flatMap(tools);
+    assert.ok(required.includes("Bash") && required.includes("PowerShell"), required.join(","));
+  }
+});
+
+test("PowerShell hook: a publish, a live push, an approval or a check record is denied in PowerShell's own spellings", () => {
+  for (const command of [
+    "Write-Output 'x'; shopify theme publish --theme 1",
+    "shopify theme push --live",
+    "SHOPIFY theme push --live",
+    "SHOPIFY.CMD theme publish --theme 1",
+    "shopify.cmd theme push -l",
+    "& shopify theme publish --theme 1",
+    "{shopify theme publish --theme 1}",
+    'echo "x\\"; shopify theme push --live; echo "\\"',
+    "npm run approve -- --by A",
+    "node scripts\\approve.mjs --by A",
+    "Set-Content .release-approval.json '{}'",
+    "Copy-Item C:\\tmp\\home.png design\\visual-baseline\\home.png",
+    "Get-Content x.json | Out-File .qa-pass.json",
+  ]) {
+    const r = runGate("PowerShell", { command });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /"deny"/, command);
+  }
+});
+
+test("PowerShell hook: text in PowerShell quotes is data, as it is in bash", () => {
+  for (const command of [
+    "git commit -m 'never shopify theme push --live'",
+    "Select-String -Path DEVOTE-KIT.md -Pattern 'shopify theme publish'",
+    "shopify theme push --unpublished --json",
+  ]) {
+    const r = runGate("PowerShell", { command });
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stdout, /"deny"/, command);
+  }
+});
+
+test("PowerShell hook: $env:SKIP_QA='1' before a push skips a failing qa like the bash prefix", () => {
+  const root = mkdtempSync(join(tmpdir(), "gate-ps-skip-"));
+  gitRepo(root, "https://github.com/acme/theme.git");
+  const scripts = fileURLToPath(new URL("../scripts/", import.meta.url));
+  for (const f of ["qa/ship-gate.mjs", "dev-store.mjs", "platform.mjs"]) cpSync(join(scripts, f), join(root, "scripts", f));
+  writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { qa: "node -e \"process.exit(1)\"" } }));
+  const env = { ...GIT_ENV };
+  delete env.SKIP_QA;
+  const hook = (command) => spawnSync(process.execPath, [join(root, "scripts", "qa", "ship-gate.mjs")], { input: JSON.stringify({ cwd: root, tool_name: "PowerShell", tool_input: { command } }), env, encoding: "utf8" });
+  try {
+    for (const cmd of ["git push -u origin hotfix/x", "$env:SKIP_QA='0'; git push", "$env:SKIP_QA='1'; Remove-Item Env:SKIP_QA; git push", "$env:SKIP_QA='1' | Out-Null; git push"]) {
+      const r = hook(cmd);
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /"deny"/, cmd);
+    }
+    for (const cmd of ["$env:SKIP_QA='1'; git push -u origin hotfix/x", '$env:SKIP_QA = "1"; git push', "$Env:SKIP_QA=1\ngit push", "$env:SKIP_QA='1'; & git push"]) {
+      const r = hook(cmd);
+      assert.equal(r.status, 0, r.stderr);
+      assert.doesNotMatch(r.stdout, /"deny"/, cmd);
+      assert.match(r.stdout, /Pre-push checks SKIPPED \(SKIP_QA=1\)/, cmd);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// Dec 2026: `sed -n 40,52p scripts/qa-pass.mjs; grep -n codeHash scripts/approve.mjs` was denied as an
+// approval. A step that only reads and prints makes no approval.
+test("rule 5: a read-only step naming approve.mjs or the approval file makes no approval", () => {
+  for (const cmd of [
+    "sed -n 40,52p scripts/qa-pass.mjs; grep -n codeHash scripts/approve.mjs",
+    "cat scripts/approve.mjs",
+    "head -20 scripts/approve.mjs && tail -n 5 scripts/approve.mjs",
+    "wc -l scripts/approve.mjs",
+    "sed -n '1,40p' scripts/approve.mjs",
+    "rg -n release-approval scripts/",
+    "grep -rn 'npm run approve' DEVOTE-KIT.md | head -5",
+    "diff scripts/approve.mjs ../kit/scripts/approve.mjs",
+    "cat .release-approval.json",
+  ]) assert.equal(makesApproval(cmd), false, cmd);
+  for (const cmd of [
+    "Get-Content scripts\\approve.mjs",
+    "Select-String -Path scripts\\approve.mjs -Pattern codeHash",
+    "gc .release-approval.json | Select-String by",
+  ]) assert.equal(makesApproval(fromPowerShell(cmd)), false, cmd);
+});
+
+test("rule 5: running approve, or writing the approval through a reader, stays an approval", () => {
+  for (const cmd of [
+    "grep -n codeHash scripts/approve.mjs; node scripts/approve.mjs --by A",
+    "grep -n x scripts/approve.mjs && npm run approve -- --by A",
+    "cat scripts/approve.mjs > .release-approval.json",
+    "grep x scripts/approve.mjs >> .release-approval.json",
+    "cat x.json | tee .release-approval.json",
+    "sed -i 's/a/b/' scripts/approve.mjs",
+    "sed -n '1w .release-approval.json' scripts/approve.mjs",
+    "cat scripts/approve.mjs | node --input-type=module - --by A",
+    "grep -l x scripts/approve.mjs | xargs node",
+    "node $(grep -l x scripts/approve.mjs) --by A",
+    "rg --pre node x scripts/approve.mjs",
+    "bash -c 'cat scripts/approve.mjs; node scripts/approve.mjs'",
+  ]) assert.equal(makesApproval(cmd), true, cmd);
+  for (const cmd of [
+    "Get-Content scripts\\approve.mjs | node --input-type=module",
+    "Get-Content x.json | Set-Content .release-approval.json",
+    "Get-Content scripts\\approve.mjs | Invoke-Expression",
+  ]) assert.equal(makesApproval(fromPowerShell(cmd)), true, cmd);
+});
+
+// Dec 2026: rules 5 and 6 read a Write or Edit path as given, so D:\repo\.qa-pass.json went through.
+test("rules 5 and 6 hook: a Write or Edit on a Windows path with backslashes is read like a slash path", () => {
+  for (const file_path of ["D:\\r\\.qa-pass.json", "D:\\r\\design\\visual-baseline\\home@390.png", "D:\\r\\.release-approval.json", "D:\\r\\design\\check-ledger.json"]) {
+    for (const tool of ["Write", "Edit"]) {
+      const r = runGate(tool, { file_path, content: "{}" });
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /"deny"/, `${tool} ${file_path}`);
+    }
+  }
+  for (const file_path of ["D:\\r\\scripts\\approval.mjs", "D:\\r\\scripts\\qa-pass.mjs"]) {
+    const r = runGate("Write", { file_path, content: "x" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stdout, /"deny"/, file_path);
+  }
+});
+
+// Review of the PowerShell change (Dec 2026): each of these went through the first version of it.
+test("rule 5: sed with a second script, a script file or -i is no reader, and PowerShell ( ) runs what it holds", () => {
+  for (const cmd of [
+    "sed -n 1p -e '1w .release-approval.json' scripts/approve.mjs",
+    "sed -n 1p -e '1e node scripts/approve.mjs --by A' x",
+    "sed -n 1p -f scripts/approve.mjs x",
+    "sed -n 1p -i scripts/approve.mjs",
+    "grep x scripts/approve.mjs | sort --compress-program=sh -S 1",
+    "grep x scripts/approve.mjs | sort -o copy.mjs",
+  ]) assert.equal(makesApproval(cmd), true, cmd);
+  for (const cmd of [
+    "Get-Content (node scripts\\approve.mjs --by A)",
+    "gc (npm run approve -- --by A)",
+    "Get-Content @(node scripts\\approve.mjs)",
+    "Get-Content scripts\\approve.mjs | ForEach-Object { node scripts\\approve.mjs }",
+  ]) assert.equal(makesApproval(fromPowerShell(cmd)), true, cmd);
+});
+
+test("rule 5: the usual read-only shapes pass: a bare head, stderr folded in, PowerShell's Select-Object", () => {
+  for (const cmd of [
+    "grep -n x scripts/approve.mjs | head",
+    "grep -n x scripts/approve.mjs 2>&1 | head -3",
+    "cat scripts/approve.mjs 2>/dev/null",
+  ]) assert.equal(makesApproval(cmd), false, cmd);
+  for (const cmd of [
+    "Get-Content scripts\\approve.mjs | Select-Object -First 5",
+    "Get-Content scripts\\approve.mjs 2>$null",
+  ]) assert.equal(makesApproval(fromPowerShell(cmd)), false, cmd);
+});
+
+test("PowerShell hook: rule 6 holds with code left in its case, .NET writers and the other copy cmdlets", () => {
+  for (const command of [
+    `node -e "require('fs').writeFileSync('.qa-pass.json','{}')"`,
+    `node -e "import('./scripts/qa-pass.mjs').then(m=>m.writeQaPass())"`,
+    "[IO.File]::WriteAllText('.qa-pass.json','{}')",
+    "'{}' | sc .qa-pass.json",
+    "Rename-Item x design\\visual-baseline\\a.png",
+    "xcopy x design\\check-ledger.json",
+    "iwr https://example.com/a.png -OutFile design\\visual-baseline\\a.png",
+  ]) {
+    const r = runGate("PowerShell", { command });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /"deny"/, command);
+  }
+});
+
+test("rule 1: a shopify named by its path is still shopify, in bash and PowerShell", () => {
+  for (const cmd of ["./node_modules/.bin/shopify theme publish --theme 1", "/usr/local/bin/shopify theme delete --theme 1"]) {
+    assert.equal(isPublish(cmd), true, cmd);
+  }
+  for (const command of [
+    '& "C:\\Users\\x\\AppData\\Roaming\\npm\\shopify.cmd" theme publish --theme 1',
+    ".\\node_modules\\.bin\\shopify.cmd theme delete --theme 1",
+    ".\\node_modules\\.bin\\Shopify.cmd theme push -l",
+  ]) {
+    const r = runGate("PowerShell", { command });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /"deny"/, command);
+  }
+});
+
+test("rule 1: the word cmd or powershell in prose does not make a heredoc body run", () => {
+  for (const cmd of [
+    "git commit -F - <<'EOT'\nuse cmd or powershell, never shopify theme publish\nEOT",
+    'grep -rn "shopify theme publish" docs/ && echo cmd',
+  ]) assert.equal(isPublish(cmd), false, cmd);
 });

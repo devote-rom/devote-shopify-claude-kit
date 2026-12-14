@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { devLocales, devThemeVerdict, localeFiles } from "../scripts/dev-locales.mjs";
+import { hashFile } from "../scripts/theme-sync.mjs";
 import { pushesEditorFilesDirectly, startsThemeDev } from "../scripts/qa/ship-gate.mjs";
 
 const KIT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -172,4 +173,25 @@ test("dev:locales refuses a --theme or --store given twice with different values
     assert.equal(cli.calls.length, 0, "Shopify was not asked anything");
   }
   assert.equal(run(["--theme", "3", "--theme", "3"], { root, exec: fakeCli().exec }).code, 0, "the same value twice is one value");
+});
+
+// Without a record, the next deploy to the dev theme took the sent locales for editor changes and wrote
+// them over locale edits made since (Dec 2026).
+test("dev:locales records what it sent in that theme's editor baseline, and only there", () => {
+  const root = repo();
+  const file = join(root, ".editor-baseline.json");
+  writeFileSync(file, JSON.stringify({ 2: { "locales/fr.json": "st-theme" }, 3: { "locales/fr.json": "old", "templates/index.json": "kept" } }));
+  const r = run(["--theme", "3"], { root, exec: fakeCli().exec });
+  assert.equal(r.code, 0, r.out);
+  const after = JSON.parse(readFileSync(file, "utf8"));
+  assert.deepEqual(after[2], { "locales/fr.json": "st-theme" }, "another theme's baseline is untouched");
+  assert.equal(after[3]["templates/index.json"], "kept");
+  for (const f of localeFiles(root)) assert.equal(after[3][f], hashFile(join(root, f), 16), f);
+  // A rejected push records nothing, and a theme with no baseline does not get a partial one.
+  writeFileSync(file, JSON.stringify({ 3: { "locales/fr.json": "old" } }));
+  assert.equal(run(["--theme", "3"], { root, exec: fakeCli({ push: JSON.stringify({ theme: { errors: { "locales/fr.json": ["Invalid JSON"] } } }) }).exec }).code, 1);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { 3: { "locales/fr.json": "old" } });
+  writeFileSync(file, JSON.stringify({ 2: { "locales/fr.json": "st-theme" } }));
+  assert.equal(run(["--theme", "3"], { root, exec: fakeCli().exec }).code, 0);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { 2: { "locales/fr.json": "st-theme" } });
 });

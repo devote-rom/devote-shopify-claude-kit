@@ -21,6 +21,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyCookies, ignoreLockedProfiles, onPasswordPage, settledRead } from "./preview-session.mjs";
+import { isLoginGate, LOGIN_ONLY_EXIT, loginOnly, loginOnlyLine } from "./login-only.mjs";
 import { withPreview } from "./seo-walk.mjs";
 import { isMain } from "../platform.mjs";
 import { pageList, statusOk } from "./page-list.mjs";
@@ -525,7 +526,8 @@ async function main() {
   ignoreLockedProfiles();
   let browser = await puppeteer.launch({ executablePath: chrome, headless: true });
   const cfg = widthsConfig();
-  let fails = 0, unchecked = 0;
+  let fails = 0, unchecked = 0, readPages = 0;
+  const missed = [];
   try {
     for (const path of pagesToCheck()) {
       let page;
@@ -533,17 +535,24 @@ async function main() {
         if (!browser.connected) browser = await puppeteer.launch({ executablePath: chrome, headless: true });
         page = await browser.newPage();
         await applyCookies(page, base.toString());
-      } catch (e) { unchecked += SIZES.length; console.log(`NOT CHECKED ${path}: ${e.message}`); continue; }
+      } catch (e) { unchecked += SIZES.length; missed.push({ path, reason: e.message }); console.log(`NOT CHECKED ${path}: ${e.message}`); continue; }
       const found = {};
       let read = 0;
-      for (const [vw, vh] of SIZES) {
+      for (const [i, [vw, vh]] of SIZES.entries()) {
         const w = `${vw}x${vh}`;
         const res = await page.setViewport({ width: vw, height: vh, deviceScaleFactor: 1 })
           .then(() => pacedGoto(page, withPreview(path, base), { waitUntil: "load", timeout: 90000 })).catch((e) => ({ error: e.message }));
-        if (res?.error || (res && res.status && !statusOk(path, res.status()))) { unchecked++; console.log(`NOT CHECKED ${path} at ${w}: ${res.error || res.status()}`); continue; }
-        if (onPasswordPage(page.url())) { unchecked++; console.log(`NOT CHECKED ${path} at ${w}: the store password page came back, not the page (set .storefront-password or STOREFRONT_PASSWORD)`); continue; }
+        if (res?.error || (res && res.status && !statusOk(path, res.status()))) { unchecked++; missed.push({ path, reason: String(res.error || res.status()) }); console.log(`NOT CHECKED ${path} at ${w}: ${res.error || res.status()}`); continue; }
+        if (onPasswordPage(page.url())) { unchecked++; missed.push({ path, reason: "password" }); console.log(`NOT CHECKED ${path} at ${w}: the store password page came back, not the page (set .storefront-password or STOREFRONT_PASSWORD)`); continue; }
         const { data, error } = await settledRead(() => page.url(), () => pageFindings((fn, ...args) => page.evaluate(fn, ...args), cfg), path);
-        if (error) { unchecked++; console.log(`NOT CHECKED ${path} at ${w}: ${error}`); continue; }
+        if (error) {
+          unchecked++;
+          missed.push({ path, reason: error });
+          console.log(`NOT CHECKED ${path} at ${w}: ${error}`);
+          // the login page comes back at every size: the other sizes are not opened, and not checked either
+          if (isLoginGate({ reason: error })) { unchecked += SIZES.length - i - 1; break; }
+          continue;
+        }
         read++;
         for (const msg of data) (found[msg] ||= []).push(w);
         if (process.env.WIDTH_SHOTS) {
@@ -553,6 +562,7 @@ async function main() {
           await page.screenshot({ path: join(process.env.WIDTH_SHOTS, `${slug}-${String(vw).padStart(4, "0")}x${vh}.png`) });
         }
       }
+      if (read) readPages++;
       const bad = Object.entries(found);
       fails += bad.length;
       if (read) console.log(bad.length ? `FAIL ${path}\n${bad.map(([l, ws]) => `     ${l} at ${ws.join(", ")}`).join("\n")}` : `ok   ${path}${read < SIZES.length ? ` (at the ${read} of ${SIZES.length} sizes that could be read)` : ""}`);
@@ -560,6 +570,7 @@ async function main() {
     }
   } finally { await browser.close().catch(() => {}); }
   console.log(`\n${fails} FAIL, ${unchecked} not checked (${SIZES.length} screen sizes, ${SIZES[0].join("x")} to ${SIZES.at(-1).join("x")}, phones and tablets at their real page height).`);
+  if (loginOnly(missed, { failed: fails, checked: readPages })) { console.log(loginOnlyLine("widths", missed)); process.exit(LOGIN_ONLY_EXIT); }
   process.exit(fails || unchecked ? 1 : 0);
 }
 

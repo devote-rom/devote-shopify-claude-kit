@@ -149,3 +149,103 @@ test("a CRLF snippet the theme holds as LF with no final newline neither loops n
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// A developer sent the locales to a dev theme with npm run dev:locales (which did not record what it
+// sent), then edited one value in every locale file. The next deploy took the theme's older copies as
+// "edited in the editor" and wrote them over the uncommitted edits (Dec 2026). Both sides had changed
+// since the last sync, so it is a clash: theirs goes to .theme-incoming/, yours stays.
+const LOCALES = ["locales/en.default.json", "locales/fr.json", "locales/de.json"];
+const codeBase = (files) => Object.fromEntries(Object.entries(files).map(([f, s]) => [f, hashText(s, 20)]));
+const editorBase = (files) => Object.fromEntries(Object.entries(files).map(([f, s]) => [f, hashText(s, 16)]));
+// as scripts/theme-sync.mjs hashes text: LF endings and a final newline
+function hashText(s, len) { const lf = s.replace(/\r\n/g, "\n"); return createHash("sha256").update(lf && !lf.endsWith("\n") ? lf + "\n" : lf).digest("hex").slice(0, len); }
+const locale = (v) => `{ "cart": { "title": "${v}" } }`;
+
+function synced(repo, theme, files) {
+  put(theme, files);
+  put(repo, files);
+  const code = Object.fromEntries(Object.entries(files).filter(([f]) => !f.endsWith(".json")));
+  writeFileSync(join(repo, ".theme-baseline.json"), JSON.stringify({ 2: codeBase(code) }));
+  writeFileSync(join(repo, ".editor-baseline.json"), JSON.stringify({ 2: editorBase(Object.fromEntries(Object.entries(files).filter(([f]) => f.endsWith(".json")))) }));
+}
+
+test("a locale or template you changed, that the theme also changed, goes to .theme-incoming/, never over your file", () => {
+  const { dir, repo, theme, deploy } = setup();
+  try {
+    const start = { "sections/a.liquid": "same", "templates/index.json": '{"v":0}', ...Object.fromEntries(LOCALES.map((f) => [f, locale("Cart")])) };
+    synced(repo, theme, start);
+    put(theme, { "templates/index.json": '{"v":"theirs"}', ...Object.fromEntries(LOCALES.map((f) => [f, locale("Your cart")])) });
+    put(repo, { "templates/index.json": '{"v":"mine"}', ...Object.fromEntries(LOCALES.map((f) => [f, locale("Your basket")])) });
+    // a template neither side had at the last sync, added on both
+    put(theme, { "templates/page.faq.json": '{"faq":"theirs"}' });
+    put(repo, { "templates/page.faq.json": '{"faq":"mine"}' });
+    const r = deploy("--skip-walks");
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    for (const f of LOCALES) {
+      assert.equal(readFileSync(join(repo, f), "utf8"), locale("Your basket"), `${f}: your uncommitted edit stays`);
+      assert.equal(readFileSync(join(repo, ".theme-incoming", f), "utf8"), locale("Your cart"), `${f}: the theme's copy is in .theme-incoming/`);
+    }
+    assert.equal(readFileSync(join(repo, "templates/index.json"), "utf8"), '{"v":"mine"}');
+    assert.equal(readFileSync(join(repo, ".theme-incoming/templates/index.json"), "utf8"), '{"v":"theirs"}');
+    assert.equal(readFileSync(join(repo, "templates/page.faq.json"), "utf8"), '{"faq":"mine"}');
+    assert.equal(readFileSync(join(repo, ".theme-incoming/templates/page.faq.json"), "utf8"), '{"faq":"theirs"}');
+    assert.doesNotMatch(r.stdout, /Pulled into the repo/);
+    assert.match(r.stdout, /Nothing was pushed/);
+    // merged and cleared: the next deploy treats your files as yours and gets past the editor check
+    rmSync(join(repo, ".theme-incoming"), { recursive: true });
+    const again = deploy("--skip-walks");
+    assert.doesNotMatch(again.stdout, /Nothing was pushed/, again.stdout + again.stderr);
+    for (const f of LOCALES) assert.equal(readFileSync(join(repo, f), "utf8"), locale("Your basket"));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a locale or template changed only on the theme is still brought into the repo", () => {
+  const { dir, repo, theme, pull } = setup();
+  try {
+    synced(repo, theme, { "sections/a.liquid": "same", "templates/index.json": '{"v":0}', "locales/en.default.json": locale("Cart") });
+    put(theme, { "templates/index.json": '{"v":"editor"}', "locales/en.default.json": locale("Your cart") });
+    const r = pull();
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(readFileSync(join(repo, "templates/index.json"), "utf8"), '{"v":"editor"}');
+    assert.equal(readFileSync(join(repo, "locales/en.default.json"), "utf8"), locale("Your cart"));
+    assert.ok(!existsSync(join(repo, ".theme-incoming")));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// shopify theme dev synced empty *.tmp.* files up to the theme; deploy then copied them into assets/ as
+// someone else's new files, which voided the review stamp (Dec 2026).
+test("editor and theme dev temp files on the theme are never brought into the repo", () => {
+  const { dir, repo, theme, deploy } = setup();
+  try {
+    synced(repo, theme, { "sections/a.liquid": "same", "templates/index.json": "{}" });
+    const temps = ["assets/base.css.tmp.48213", "assets/app.tmp.js", "snippets/card.liquid~", "templates/index.tmp.json"];
+    put(theme, Object.fromEntries(temps.map((f) => [f, ""])));
+    const r = deploy("--skip-walks");
+    assert.doesNotMatch(r.stdout, /Someone else changed|Pulled into the repo|Nothing was pushed/, r.stdout + r.stderr);
+    assert.match(r.stdout, /Not deploying: .*review/i, "it got past both sync checks to the review stamp");
+    for (const f of temps) assert.ok(!existsSync(join(repo, f)), `${f} stayed out of the repo`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("after dev:locales, a locale you edit next is yours: deploy neither stops on it nor overwrites it", async () => {
+  const { dir, repo, theme, deploy } = setup();
+  try {
+    synced(repo, theme, { "sections/a.liquid": "same", "templates/index.json": "{}", ...Object.fromEntries(LOCALES.map((f) => [f, locale("Cart")])) });
+    put(repo, Object.fromEntries(LOCALES.map((f) => [f, locale("Your cart")])));
+    const { devLocales } = await import(pathToFileURL(join(repo, "scripts", "dev-locales.mjs")).href);
+    const exec = (cmd, args) => {
+      if (args[1] === "list") return JSON.stringify([{ id: 2, name: "Development", role: "development" }]);
+      const stage = args[args.indexOf("--path") + 1];
+      for (const f of LOCALES) put(theme, { [f]: readFileSync(join(stage, f), "utf8") });
+      return JSON.stringify({ theme: { errors: {} } });
+    };
+    const lines = [];
+    assert.equal(devLocales({ argv: ["node", "dev-locales.mjs", "--theme", "2", "--store", "acme.myshopify.com"], root: repo, exec, log: (s) => lines.push(s) }), 0, lines.join("\n"));
+    put(repo, Object.fromEntries(LOCALES.map((f) => [f, locale("Your basket")])));
+    const r = deploy("--skip-walks");
+    assert.doesNotMatch(r.stdout, /Nothing was pushed|Pulled into the repo/, r.stdout + r.stderr);
+    assert.match(r.stdout, /Not deploying: .*review/i, "it got past both sync checks to the review stamp");
+    for (const f of LOCALES) assert.equal(readFileSync(join(repo, f), "utf8"), locale("Your basket"));
+    assert.ok(!existsSync(join(repo, ".theme-incoming")));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

@@ -30,7 +30,8 @@
 // header and footer groups) and locales/*.json (Edit default theme content). Every deploy first pulls them from the target theme and compares
 // with .editor-baseline.json, the hashes of what the theme held at the last sync:
 //   - theme differs from the baseline: someone edited it. Their files are written into the
-//     repo, nothing is pushed, and the run stops. Review, commit, run again.
+//     repo, nothing is pushed, and the run stops. Review, commit, run again. Where your copy
+//     differs from the baseline too, theirs goes to .theme-incoming/ instead, never over yours.
 //   - theme matches the baseline: nobody has touched it since. Code is pushed; with
 //     --with-json, your changed editor files are pushed too, and the baseline moves on.
 // Target: --store and --theme, or SHOPIFY_STORE and THEME_ID. Set them in package.json's deploy script.
@@ -38,6 +39,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { VISUAL_BASE, VISUAL_OUT, VISUAL_PENDING, clearQaPass, readVisualPending, writeQaPass } from "./qa-pass.mjs";
 import { pathList, stateAgeDays, stateIncomplete } from "./qa/page-list.mjs";
 import { THROTTLED_MESSAGE, throttled } from "./qa/pace.mjs";
+import { LOGIN_ONLY_EXIT } from "./qa/login-only.mjs";
 import { pushResult, themeList } from "./shopify-json.mjs";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -48,7 +50,7 @@ import { execCli, flag, flagList, flagValues, slashes, slashKeys, sleepSync } fr
 import { checkStore } from "./dev-store.mjs";
 import { servesShopify, unlock as unlockStorefront, walkTarget } from "./qa/preview-session.mjs";
 import { codeHash, reviewStatus } from "./review-stamp.mjs";
-import { CODE_GLOBS, classify, codeFilesIn, hashFile, upgradeBaseline } from "./theme-sync.mjs";
+import { CODE_GLOBS, classify, codeFilesIn, hashFile, isTempName, upgradeBaseline } from "./theme-sync.mjs";
 import { lineChanges, smallNotRun, smallVerdict } from "./small-change.mjs";
 import { dataErrors, editorDiffers, mappingProof, metaobjectTemplatesIn, scopeChange, scopedNotes, scopedNotRun, scopedWalks, templatesOnlyIn } from "./scoped-change.mjs";
 import { readCatalogue } from "./qa/catalogue.mjs";
@@ -233,14 +235,18 @@ if (!remoteFiles.length) { console.log("Pulled nothing from the theme, so nothin
 const remoteHashes = Object.fromEntries(remoteFiles.map((f) => [f, hash(join(remote, f))]));
 const baseline = upgradeBaseline(readBaselines(BASELINE)[THEME] || null, [remote, ROOT], 16);
 
-// With a baseline, a file the theme changed since then was edited in the editor. Without one, only a
+// With a baseline, a file the theme changed since then was edited in the editor, and comes into the
+// repo only if your copy is still the baseline's: a repo file that differs from both is yours too,
+// committed or not, and the theme's copy goes to .theme-incoming/ (deploy once wrote a dev theme's
+// older locales over uncommitted edits to every one of them, Dec 2026). Without a baseline, only a
 // file the repo lacks is safe to bring in; the theme's copy of a file the repo has goes to
 // .theme-incoming/, so a first deploy or --pull never writes over your template work (the same
 // overwrite as the code files above).
-const editedInEditor = baseline
-  ? remoteFiles.filter((f) => remoteHashes[f] !== baseline[f])
-  : remoteFiles.filter((f) => !existsSync(join(ROOT, f)));
-const editorUnknown = baseline ? [] : remoteFiles.filter((f) => existsSync(join(ROOT, f)) && hash(join(ROOT, f)) !== remoteHashes[f]);
+const localHash = (f) => (existsSync(join(ROOT, f)) ? hash(join(ROOT, f)) : null);
+const changedOnTheme = remoteFiles.filter((f) => !isTempName(f) && (baseline ? remoteHashes[f] !== baseline[f] : true));
+const yoursToo = (f) => { const l = localHash(f); return l !== null && l !== remoteHashes[f] && (!baseline || l !== baseline[f]); };
+const editedInEditor = changedOnTheme.filter((f) => (baseline ? !yoursToo(f) : !existsSync(join(ROOT, f))));
+const editorUnknown = changedOnTheme.filter(yoursToo);
 
 function adoptRemote(files) {
   for (const f of files) { mkdirSync(dirname(join(ROOT, f)), { recursive: true }); cpSync(join(remote, f), join(ROOT, f)); }
@@ -252,8 +258,10 @@ function adoptRemote(files) {
 if (editorUnknown.length) {
   for (const f of editorUnknown) { mkdirSync(dirname(join(INCOMING, f)), { recursive: true }); cpSync(join(remote, f), join(INCOMING, f)); }
   adoptRemote(editedInEditor);
-  if (editedInEditor.length) console.log(`On the theme but not in the repo. Brought into the repo:\n  ${editedInEditor.join("\n  ")}`);
-  console.log(`These template and settings files differ from the theme, and with no record of the last sync it cannot tell whose change it is. Your files were left as they are; the theme's copies are in .theme-incoming/ to compare:\n  ${editorUnknown.join("\n  ")}`);
+  if (editedInEditor.length) console.log(`${baseline ? "The theme was edited in the editor since the last sync. Pulled into the repo" : "On the theme but not in the repo. Brought into the repo"}:\n  ${editedInEditor.join("\n  ")}`);
+  console.log(baseline
+    ? `You and the theme (the editor, someone else, or a push that did not record itself) both changed these template, settings or locale files since the last sync. Your files were left as they are; the theme's copies are in .theme-incoming/ to merge:\n  ${editorUnknown.join("\n  ")}`
+    : `These template and settings files differ from the theme, and with no record of the last sync it cannot tell whose change it is. Your files were left as they are; the theme's copies are in .theme-incoming/ to compare:\n  ${editorUnknown.join("\n  ")}`);
   console.log("\nNothing was pushed. Keep what you want from .theme-incoming/, delete it, commit, then deploy again (add --with-json to push your template changes).");
   process.exit(1);
 }
@@ -442,6 +450,10 @@ if (!LANE_PAGES && !PRELAUNCH && STATES_STALE) {
   if (r.status !== 0) notRun.push("sold-out, sale and other product state pages");
 }
 const failedWalks = [];
+// Walks that found the store open to logged-in customers only (scripts/qa/login-only.mjs): NOT
+// CHECKED, never passed, and not a broken build either, or the deploy could never pass on that store.
+const loginOnlyWalks = [];
+const and = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : xs[0] || "");
 let visualToLook = 0;
 const ONLY = PAGES.join(",");
 // The fast and scoped lanes walk a few pages only, and the visual walk rewrites pending.json with just
@@ -486,9 +498,20 @@ for (const [label, script, env] of SMALL ? [
     writeFileSync(VISUAL_PENDING, JSON.stringify({ at: new Date().toISOString(), shots }, null, 2) + "\n");
     if (r.status === 0 || r.status === 2) { visualToLook = shots.length; continue; }
   }
+  if (r.status === LOGIN_ONLY_EXIT) { loginOnlyWalks.push(label); if (label === "visual") visualToLook = readVisualPending().length; continue; }
   if (label === "visual" && r.status === 2) { visualToLook = readVisualPending().length; continue; }
   if (r.status !== 0) failedWalks.push(label);
 }
+// Only the live comparison and speed walks see live, so only they can tell a login-only store from a
+// preview that sends guests to login. Without one of them confirming it, it is a failure.
+const LIVE_SEEN = ["live comparison", "speed"];
+if (loginOnlyWalks.length && !loginOnlyWalks.some((l) => LIVE_SEEN.includes(l))) {
+  console.log(`\n${and(loginOnlyWalks)} found the store login-only, but no walk that opens live (live comparison, speed) ran and confirmed live does the same, so the preview may be what sends guests there. Counted as failed: run a full npm run deploy.`);
+  failedWalks.push(...loginOnlyWalks.splice(0));
+}
+const passedWalks = (labels) => labels.filter((l) => !loginOnlyWalks.includes(l));
+const allNotRun = [...notRun, ...loginOnlyWalks.map((l) => `${l} (the store is login-only)`)];
+if (loginOnlyWalks.length) console.log(`\nNOT CHECKED: ${and(loginOnlyWalks)}, because the store is login-only and ${loginOnlyWalks.length === 1 ? "that walk runs" : "those walks run"} logged out. Not passed: check those pages by hand, logged in as a customer, and say so in the handover.`);
 if (failedWalks.length) {
   console.log(`\nPushed to the ${TARGET_IS_LIVE ? "development store's live theme" : "preview"}, but ${failedWalks.join(" and ")} failed. Not ready to hand over: fix it, deploy again, then reflect (DEVOTE-KIT.md, "Reflect after every deploy").`);
   for (const l of ledger?.summary() || []) console.log(l);
@@ -501,22 +524,25 @@ if (process.env.SKIP_QA === "1") {
 let commit = null;
 try { commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch {}
 const lane = SMALL ? { lane: "small", pages: PAGES } : SCOPE ? { lane: "scoped", pages: SCOPE.pages.all, templates: SCOPE.templates, dataOnly: SCOPE.dataOnly, notes: scopedNotes(SCOPE) } : {};
-writeQaPass({ codeHash: PUSHED_HASH, store: STORE, theme: THEME, commit, visualPending: readVisualPending(), notRun, ...lane, ...(ledger?.skipped.length ? { skipped: ledger.skipped } : {}) });
+writeQaPass({ codeHash: PUSHED_HASH, store: STORE, theme: THEME, commit, visualPending: readVisualPending(), notRun: allNotRun, ...lane, ...(ledger?.skipped.length ? { skipped: ledger.skipped } : {}) });
 if (SMALL) {
-  console.log(`\nPushed to the ${TARGET_IS_LIVE ? "development store's live theme" : "preview"} by the fast lane. QA, code review, security review, and visual and accessibility on ${PAGES.join(", ")} passed.`);
-  console.log(`NOT CHECKED: ${notRun.join(", ")}. Say so in the handover.`);
+  const ran = and(passedWalks(["visual", "accessibility"]));
+  console.log(`\nPushed to the ${TARGET_IS_LIVE ? "development store's live theme" : "preview"} by the fast lane. QA, code review, security review${ran ? `, and ${ran} on ${PAGES.join(", ")}` : ""} passed.`);
+  console.log(`NOT CHECKED: ${allNotRun.join(", ")}. Say so in the handover.`);
   if (visualToLook) console.log(`${visualToLook} picture(s) changed or are new (parity/visual/pending.json). The person approving looks at each one.`);
   process.exit(0);
 }
 if (SCOPE) {
-  const walked = SCOPE.pages.all.length ? ` ${scopedWalks(SCOPE, { previewUrl: PREVIEW_URL, liveUrl: target.liveUrl, prelaunch: PRELAUNCH }).map(([l]) => l).join(", ")} on ${SCOPE.pages.all.join(", ")}` : " no page walks (data only)";
+  const scoped = passedWalks(scopedWalks(SCOPE, { previewUrl: PREVIEW_URL, liveUrl: target.liveUrl, prelaunch: PRELAUNCH }).map(([l]) => l));
+  const walked = SCOPE.pages.all.length ? (scoped.length ? ` ${scoped.join(", ")} on ${SCOPE.pages.all.join(", ")}` : " no page walk that could check this login-only store") : " no page walks (data only)";
   console.log(`\nPushed to the ${TARGET_IS_LIVE ? "development store's live theme" : "preview"} by the scoped lane. QA, code review, security review, and${walked} passed.`);
-  console.log(`NOT CHECKED: ${notRun.join("; ")}. Say so in the handover.`);
+  console.log(`NOT CHECKED: ${allNotRun.join("; ")}. Say so in the handover.`);
   for (const n of scopedNotes(SCOPE).filter((n) => !n.startsWith("data only"))) console.log(`${n[0].toUpperCase()}${n.slice(1)}.`);
   if (visualToLook) console.log(`${visualToLook} picture(s) changed or are new (parity/visual/pending.json). The person approving looks at each one.`);
   process.exit(0);
 }
-console.log(`\nPushed to the ${TARGET_IS_LIVE ? "development store's live theme" : "preview"}. QA, code review, security review, carry-over, forms, SEO, accessibility, widths, Safari, Firefox and phones, visual${PRELAUNCH ? "" : ", live comparison, journeys"} and speed ${ledger?.skipped.length ? "passed on every page they ran on" : "all passed"}.`);
+const FULL_WALKS = ["carry-over", "forms", "SEO", "accessibility", "widths", "Safari, Firefox and phones", "visual", ...(PRELAUNCH ? [] : ["live comparison", "journeys"]), "speed"];
+console.log(`\nPushed to the ${TARGET_IS_LIVE ? "development store's live theme" : "preview"}. ${and(["QA", "code review", "security review", ...passedWalks(FULL_WALKS)])} ${ledger?.skipped.length ? "passed on every page they ran on" : "all passed"}.`);
 for (const l of ledger?.summary() || []) console.log(l);
-if (notRun.length) console.log(`NOT CHECKED: ${notRun.join(", ")}${PRELAUNCH ? " (the live address still serves the old site)" : ""}. Say so in the handover.`);
+if (allNotRun.length) console.log(`NOT CHECKED: ${allNotRun.join(", ")}${PRELAUNCH ? " (live comparison and journeys: the live address still serves the old site)" : ""}. Say so in the handover.`);
 if (visualToLook) console.log(`${visualToLook} picture(s) changed or are new (parity/visual/pending.json). The person approving looks at each one; npm run approve asks them to confirm it.`);

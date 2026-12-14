@@ -94,10 +94,15 @@ export function codeFilesIn(dir) {
   return out.sort();
 }
 
+// Temp files an editor or `shopify theme dev` can leave on a theme (name.tmp.123, name~, .name.swp).
+// They are nobody's work: one deploy copied empty *.tmp.* files from the theme into assets/ as someone
+// else's new files, which voided the review stamp (Dec 2026). The theme-change compare skips them.
+export const isTempName = (p) => /(\.tmp\.[^/]*|\.tmp|~|\.sw[nop]|\/\.#[^/]*|\/\.DS_Store)$/i.test(`/${p}`);
+
 // base, remote, local: { file: hash } (a file missing from local or remote is absent from its map).
 export function classify(base, remote, local) {
   const take = [], clash = [], unknown = [];
-  for (const f of Object.keys(remote).sort()) {
+  for (const f of Object.keys(remote).filter((x) => !isTempName(x)).sort()) {
     const r = remote[f], l = local[f] ?? null;
     if (r === l) continue;
     if (!base) { unknown.push(f); continue; }

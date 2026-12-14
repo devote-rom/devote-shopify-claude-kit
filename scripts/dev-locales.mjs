@@ -10,12 +10,17 @@
 // Asks Shopify for the theme's role and refuses unless it is "development". Pushes only
 // locales/*.json, from a temporary folder, with --nodelete. Templates, sections and settings JSON
 // never go: those still travel only through npm run deploy.
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+//
+// Records what it sent in .editor-baseline.json, when that theme already has a baseline there, as
+// deploy does after pushing locales. Without it, the next deploy to that theme took the sent copies
+// for editor changes and wrote them over locale edits made since (Dec 2026).
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deployTarget, ROOT } from "./approval.mjs";
-import { execCli, isMain, oneFlag } from "./platform.mjs";
+import { execCli, isMain, oneFlag, slashKeys } from "./platform.mjs";
 import { pushResult, themeList } from "./shopify-json.mjs";
+import { hashFile } from "./theme-sync.mjs";
 
 const NOTHING = "Nothing was pushed.";
 
@@ -24,6 +29,22 @@ export function localeFiles(root) {
   const dir = join(root, "locales");
   if (!existsSync(dir)) return [];
   return readdirSync(dir).filter((f) => f.endsWith(".json") && statSync(join(dir, f)).isFile()).sort().map((f) => `locales/${f}`);
+}
+
+/**
+ * Sets theme's entries in root's .editor-baseline.json to the hashes (16 characters, as editor
+ * baselines hold) of the files just sent, read from from. A theme with no baseline gets none: deploy
+ * then treats every difference as unknown and leaves the repo's files as they are.
+ * @returns {boolean} whether a baseline was updated
+ */
+export function recordSent(root, theme, files, from = root) {
+  const file = join(root, ".editor-baseline.json");
+  if (!existsSync(file)) return false;
+  const all = JSON.parse(readFileSync(file, "utf8"));
+  if (!all[theme]) return false;
+  all[theme] = { ...slashKeys(all[theme]), ...Object.fromEntries(files.map((f) => [f, hashFile(join(from, f), 16)])) };
+  writeFileSync(file, JSON.stringify(all, null, 2) + "\n");
+  return true;
 }
 
 /**
@@ -91,6 +112,12 @@ export function devLocales({ argv = process.argv, root = ROOT, exec = execCli, l
       return 1;
     }
     log(`Sent to development theme ${theme} on ${store}:\n  ${files.join("\n  ")}`);
+    try {
+      if (recordSent(root, theme, files, stage)) log(`Recorded in .editor-baseline.json, so the next deploy to theme ${theme} knows the theme holds these.`);
+    } catch (e) {
+      log(`Could not record them in .editor-baseline.json (${String(e.message).split("\n")[0]}). A deploy to theme ${theme} will stop on them as changed on the theme; it never writes over yours.`);
+      return 1;
+    }
     return 0;
   } finally {
     rmSync(stage, { recursive: true, force: true });
