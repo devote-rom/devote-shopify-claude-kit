@@ -638,6 +638,14 @@ exits 1, never a pass.
 
 Delete this section in a theme repo.
 
+- **An app repo gets the app profile.** A repo with `shopify.app.toml` and no `layout/` has no
+  preview theme or live domain, so install.sh leaves out the theme deploy, approve and release
+  scripts, the walks and their browsers and `design/seo-pages.json`. It keeps
+  the ship gate, the review scripts and `npm run qa`: theme check (it lints theme app extensions)
+  and the app's own guards in `scripts/qa/`. The kit's guards read theme folders, so in an app they
+  are listed as NOT CHECKED, not run. Setup skips the deploy target, the catalogue and the theme
+  baselines.
+
 - **GraphQL, not REST.** REST is legacy.
 - **One API version, in one module.** Versions are quarterly with a limited
   support window, so a version scattered across ten files is an outage with a

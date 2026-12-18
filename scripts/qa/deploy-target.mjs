@@ -32,6 +32,11 @@ export function isThemeRepo(root) {
   return existsSync(join(root, "sections")) && existsSync(join(root, "layout"));
 }
 
+/** A Shopify app: shopify.app.toml and no layout/. install.sh gives it the app profile. */
+export function isAppRepo(root) {
+  return existsSync(join(root, "shopify.app.toml")) && !existsSync(join(root, "layout"));
+}
+
 if (isMain(import.meta.url)) {
   const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
   if (!isThemeRepo(root)) process.exit(0);
