@@ -54,7 +54,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { checkStore, storesInCommand } from "../dev-store.mjs";
 import { isMain } from "../platform.mjs";
-import { locateSteps, pushesIn, pushPlan, realDir } from "../push-target.mjs";
+import { changesFolders, locateSteps, pushesIn, pushPlan, realDir } from "../push-target.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -66,14 +66,15 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 // A "!" in front is a git alias running a shell command (alias.x=!shopify theme publish).
 // A path in front (./node_modules/.bin/shopify, C:/.../shopify.cmd) still runs the CLI.
 const CLI = String.raw`(?:^|[;&|\x60({!/]|\s)(?:npx\s+|pnpm\s+dlx\s+|bunx\s+|yarn\s+)?shopify(?:\.(?:cmd|exe|ps1))?\s+theme\s+`;
-// --live and --allow-live count anywhere (F=--live; shopify theme push $F), but only as a whole word:
-// `echo ---live` printing a heading is not the flag (15 Dec 2026: a curl and grep were refused as a publish).
-const PUBLISH = new RegExp(CLI + String.raw`(?:publish|delete)\b|(?<![\w-])--(?:allow-)?live(?![\w-])`);
+// --live and --allow-live count anywhere (F=--live; shopify theme push $F), with anything around them
+// (--live-x, x--live), except a third dash in front: `echo ---live` printing a heading is not the flag
+// (15 Dec 2026: a curl and grep were refused as a publish).
+const PUBLISH = new RegExp(CLI + String.raw`(?:publish|delete)\b|(?<!-)--(?:allow-)?live`);
 // The short and less obvious spellings, which until 1.10.0 went through: push -l (--live),
 // -a (--allow-live) and -p or --publish (publishes the theme it pushed), dev -a, and pull -l.
 // Any single-dash flag group holding one of those letters counts, which fails toward blocking.
 const REST = String.raw`(?:[^;&|\x60\n]*\s)?`;
-const SHORT_LIVE = new RegExp(CLI + String.raw`(?:push\s${REST}(?:--publish\b|-[a-zA-Z]*[lap])|dev\s${REST}-[a-zA-Z]*a|pull\s${REST}-[a-zA-Z]*l)`);
+const SHORT_LIVE = new RegExp(CLI + String.raw`(?:push\s${REST}(?:--publish|-[a-zA-Z]*[lap])|dev\s${REST}-[a-zA-Z]*a|pull\s${REST}-[a-zA-Z]*l)`);
 // --environment reads its flags from shopify.theme.toml, where live, allow-live and publish can be set.
 const USES_ENVIRONMENT = new RegExp(CLI + String.raw`(?:push|dev|pull)\s${REST}(?:--environment\b|-[a-zA-Z]*e\b)`);
 const TOML_GOES_LIVE = /^\s*(?:live|allow-live|allow_live|publish)\s*=\s*true\b/m;
@@ -420,7 +421,7 @@ export function isPublish(command, { root = ROOT } = {}) {
  */
 export function isLivePullOnly(command, { root = ROOT } = {}) {
   const live = steps(rule1Text(command)).filter((s) => stepGoesLive(s, root));
-  return live.length > 0 && live.every((s) => THEME_PULL.test(s) && !OTHER_THEME_WRITE.test(s) && !/--allow-live\b|--publish\b/.test(s));
+  return live.length > 0 && live.every((s) => THEME_PULL.test(s) && !OTHER_THEME_WRITE.test(s) && !/--allow-live|--publish/.test(s));
 }
 
 const THEME_FOLDERS = ["sections", "snippets", "blocks", "layout", "assets", "config", "templates", "locales"];
@@ -456,8 +457,9 @@ function themePullStep(cmd) {
 }
 
 /** The folder a pull writes into, from the folder it runs in and its --path: { dir }, { dir: null } for a new folder, or { reason }. */
-function pullFolder(here, args) {
+function pullFolder(here, args, alone) {
   let path = null;
+  if (args.filter((w) => w.text === "--path" || w.text?.startsWith("--path=")).length > 1) return { reason: "more than one --path" };
   for (let i = 0; i < args.length; i++) {
     const t = args[i].text;
     if (t === null) return { reason: "an argument known only at run time" };
@@ -473,7 +475,9 @@ function pullFolder(here, args) {
     return { reason: "--environment, whose shopify.theme.toml sets a path" };
   }
   if (path === null) return { dir: here };
-  return { dir: realDir(path, here) };
+  const dir = realDir(path, here);
+  if (!dir && !alone) return { reason: `--path ${path} does not exist yet, and another step in the command may make it` };
+  return { dir };
 }
 const readIfThere = (file) => { try { return readFileSync(file, "utf8"); } catch { return ""; } };
 
@@ -484,12 +488,15 @@ const readIfThere = (file) => { try { return readFileSync(file, "utf8"); } catch
  */
 export function livePullDirs(command, { cwd, root = ROOT, shell = "bash" } = {}) {
   if (/SHOPIFY_FLAG_PATH/i.test(command) || process.env.SHOPIFY_FLAG_PATH) return { reason: "SHOPIFY_FLAG_PATH sets the folder" };
-  const expected = steps(rule1Text(command)).filter((s) => THEME_PULL.test(s)).length;
+  const changer = changesFolders(command, { shell, skip: (cmd) => Boolean(themePullStep(cmd)) });
+  if (changer) return { reason: `${changer} in the same command may create, move or link the folder it pulls into` };
+  const all = steps(rule1Text(command)).filter((s) => s.trim());
+  const expected = all.filter((s) => THEME_PULL.test(s)).length;
   const located = locateSteps(command, { cwd: cwd ?? root, shell, expected, match: themePullStep });
   const dirs = [];
   for (const p of located) {
     if (p.reason || !p.dir) return { reason: p.reason ?? "the folder it runs in is not known" };
-    const target = pullFolder(p.dir, p.info ?? []);
+    const target = pullFolder(p.dir, p.info ?? [], all.length === 1);
     if (target.reason) return { reason: target.reason };
     dirs.push(target.dir);
   }
@@ -543,7 +550,7 @@ export function pushesEditorFilesDirectly(cmd) {
   const body = rule2Text(cmd);
   if (!/\bshopify\s+theme\s+push\b/.test(body)) return false;
   if (/--path(=|\s)/.test(body)) return true;
-  return /--only(=|\s+)['"]?(templates\/[^\s'"]*\.json|config\/settings_data\.json|sections\/[^\s'"]*\.json)/.test(body);
+  return /--only(=|\s+)\$?['"]?(templates\/[^\s'"]*\.json|config\/settings_data\.json|sections\/[^\s'"]*\.json)/.test(body);
 }
 
 /**

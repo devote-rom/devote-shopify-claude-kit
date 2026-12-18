@@ -1135,6 +1135,8 @@ test("review: a << that bash does not read as a heredoc hides no later line", ()
   for (const cmd of ["cmd /c git push", "Start-Job { git push }", "Invoke-Command { git push origin main }"]) {
     assert.equal(isGitPush(fromPowerShell(cmd), { shell: "powershell" }), true, cmd);
   }
+  for (const cmd of ["git ${P:-push}", "git $'push'", "git $SUB origin main"]) assert.equal(isGitPush(cmd), true, cmd);
+  assert.equal(pushesEditorFilesDirectly("shopify theme push --only $'templates/index.json'"), true);
 });
 
 test("rule 4: git push named in text, or another git command, is not a push", () => {
@@ -1206,10 +1208,14 @@ test("rules 1 and 2 hook: quoted text and heredoc bodies are data with or withou
 test("rule 1: a read-only curl of a preview, and an echo of ---live, are not a publish", () => {
   // 15 Dec 2026: this was denied as a publish; the `echo ---live` step matched --live.
   const seen = 'cd /tmp/scratch && UA="Mozilla/5.0"; curl -s -A "$UA" -c cj.txt -b cj.txt -L "https://dealers.example.com/account/login?preview_theme_id=186381631657" -o prev.html -w "%{http_code} %{url_effective}\\n"; curl -s -A "$UA" -L "https://dealers.example.com/account/login" -o live.html -w "%{http_code}\\n"; grep -o "Liquid error[^<\\"]*" prev.html | sort | uniq -c; echo ---live; grep -o "Liquid error[^<\\"]*" live.html | sort | uniq -c';
-  for (const cmd of [seen, 'curl -L "https://shop.example.com/?preview_theme_id=1" -o p.html', "echo ---live", "echo --live-notes.md"]) {
+  for (const cmd of [seen, 'curl -L "https://shop.example.com/?preview_theme_id=1" -o p.html', "echo ---live"]) {
     assert.equal(isPublish(cmd), false, cmd);
   }
   for (const cmd of [
+    "shopify theme push --live-x",
+    "shopify theme push x--live",
+    "shopify theme push --allow-livex",
+    "shopify theme push --publishx",
     "shopify theme push -l",
     "shopify theme push --live",
     "shopify theme push --live=true",
@@ -1271,6 +1277,18 @@ test("live pull hook: the clean-tree check reads the folder the pull writes into
       assert.equal(denied(fx.hook(cmd)), true, cmd);
     }
     assert.equal(denied(fx.hook(`export SHOPIFY_FLAG_PATH="${fwd(main)}"; cd "${fwd(wt)}" && shopify theme pull --store acme --live`)), true, "SHOPIFY_FLAG_PATH exported first");
+    for (const cmd of [
+      `cd "${fwd(wt)}" && ln -s "${fwd(main)}" nl; shopify theme pull --store acme --live --path nl`,
+      `cd "${fwd(wt)}" && mv "${fwd(main)}-elsewhere" ./newdir && shopify theme pull --store acme --live --path newdir`,
+      `cd "${fwd(wt)}" && ln -s "${fwd(main)}/config" cfg && shopify theme pull --store acme --live`,
+      `shopify theme pull --store acme --live --path "${fwd(`${main}-new`)}" & ln -s "${fwd(main)}" "${fwd(`${main}-new`)}"`,
+      `shopify theme pull --store acme --live --path="${fwd(main)}" --path "${fwd(wt)}"`,
+    ]) assert.equal(denied(fx.hook(cmd)), true, cmd);
+    for (const cmd of [
+      `cd "${fwd(wt)}"; New-Item -ItemType Junction -Path j2 -Target "${fwd(main)}"; shopify theme pull --store acme --live --path j2`,
+      `cd "${fwd(wt)}"; Move-Item "${fwd(main)}-elsewhere" .\\mv2; shopify theme pull --store acme --live --path mv2`,
+    ]) assert.equal(denied(fx.hook(cmd, { tool: "PowerShell" })), true, cmd);
+    assert.equal(denied(fx.hook(`cd "${fwd(wt)}" && git stash list && shopify theme pull --store acme --live --path . && git status`)), false, "git reads around a pull");
     writeFileSync(join(wt, "config", "settings_data.json"), '{"wt":true}\n');
     assert.equal(denied(fx.hook(pullInto)), true, "dirty target worktree");
     mkdirSync(`${main}-plain`);

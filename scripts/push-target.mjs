@@ -181,10 +181,21 @@ const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash", "fish", "pwsh
 const GIT_PUSH_TEXT = /(?:^|[\s;&|(`'"/\\])git(?:\.exe)?["']?\s(?:[^;&|\n]*\s)?push\b/i;
 const PUSH_WORD = /(?:^|[\s,])push(?:$|[\s,])/i;
 
+/** Whether git's subcommand (the first word after its options) is known only at run time: git ${P:-push}, git $'push'. */
+function subcommandUnknown(words) {
+  for (let i = 1; i < words.length; i++) {
+    const t = words[i].text;
+    if (t === null) return true;
+    if (t === "-C" || t === "-c") { i++; continue; }
+    if (!t.startsWith("-")) return false;
+  }
+  return false;
+}
+
 /** Whether git's words (git onward) run a push: the push subcommand, an alias for it, or a push behind options git cannot follow. */
 function gitRunsPush(words) {
   const g = gitParts(words);
-  if (g.error) return words.some((w) => w.text !== null && PUSH_WORD.test(w.text));
+  if (g.error) return subcommandUnknown(words) || words.some((w) => w.text !== null && PUSH_WORD.test(w.text));
   const sub = (g.sub ?? "").toLowerCase();
   if (sub === "push") return true;
   return g.configs.some((c) => {
@@ -225,6 +236,24 @@ export function pushesIn(command, { shell = "bash" } = {}) {
   let n = 0;
   for (const cmd of allCommands(parsed.lists)) if (cmd.kind === "simple" && runsGitPush(cmd)) n++;
   return n;
+}
+
+/**
+ * The first step anywhere in the command, before or after, that may create, move or link a folder:
+ * anything but the inert readers, folder changes, harmless shell settings and the steps skip picks.
+ * A program named at run time counts. null when there is none, a reason when the command cannot be read.
+ */
+export function changesFolders(command, { shell = "bash", skip = () => false } = {}) {
+  const parsed = parseShell(command, { powershell: shell === "powershell" });
+  if (parsed.error) return "a command that could not be read";
+  for (const cmd of allCommands(parsed.lists)) {
+    if (cmd.kind !== "simple" || skip(cmd)) continue;
+    const words = cmd.words.filter((w) => !isAssignment(w));
+    if (words.length && programName(words[0]) === null) return "a command named at run time";
+    const step = opaqueStep(cmd);
+    if (step) return step;
+  }
+  return null;
 }
 
 /** Why a step may have changed the folders a later cd or git -C names, or null for one that only reads. */
