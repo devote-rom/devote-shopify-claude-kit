@@ -34,6 +34,10 @@ start ("Updating the Devote kit in this repo first.") and one line when done.
      all of it and only add the `@DEVOTE-KIT.md` line and the template's headings it lacks.
 6. If CLAUDE.md still has a FILL THIS IN section, fill it from the code and ask only what
    the code cannot answer.
+
+   **In a Shopify app** (`shopify.app.toml` and no `layout/`; install.sh says "installing the app
+   profile"), skip steps 7 to 11: an app has no preview theme, live domain, storefront catalogue or
+   theme baselines. Go on from step 12.
 7. **Setup is not finished until the `deploy` script in package.json has all three:**
    `--store` (the `.myshopify.com` address), `--theme` (the preview theme id) and `--domain`
    (the store's real domain, e.g. `www.acme.com.au`). Without the domain, every deploy skips

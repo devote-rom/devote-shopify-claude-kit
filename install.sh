@@ -48,6 +48,16 @@ if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1 || [ -n "$(git rev-pars
   exit 1
 fi
 
+# A Shopify app gets the app profile: the gate, npm run qa and the reviews, but no theme deploy target,
+# walks or page list. It has no preview theme or live domain to give (15 Dec 2026).
+APP=0
+APP_SCRIPTS="qa qa:static test review:base review:stamp"
+if [ -f shopify.app.toml ] && [ ! -d layout ]; then
+  APP=1
+  say "This is a Shopify app (shopify.app.toml, no layout/): installing the app profile, without the theme deploy, walks and page list."
+  say ""
+fi
+
 if [ ! -d sections ] && [ ! -d extensions ] && [ ! -f shopify.app.toml ]; then
   warn "This does not look like a Shopify theme or app (no sections/, no"
   warn "extensions/, no shopify.app.toml). Carrying on anyway, but check you are"
@@ -71,7 +81,8 @@ elif ! grep -q '^@DEVOTE-KIT.md' CLAUDE.md; then
 fi
 # Every script and test the kit has, not a hand-kept list: the list missed the visual and widths
 # walks, which deploy runs, so a brand's deploy failed on scripts it never received (21 Oct 2026).
-mkdir -p design reviews
+mkdir -p reviews
+[ "$APP" = 1 ] || mkdir -p design
 for f in "$KIT"/scripts/*.mjs "$KIT"/scripts/*.py "$KIT"/scripts/qa/*.mjs; do
   cp "$f" "${f#"$KIT"/}"
 done
@@ -81,13 +92,13 @@ for f in "$KIT"/scripts/*.mjs "$KIT"/scripts/*.py "$KIT"/scripts/qa/*.mjs; do
 done > .devote-kit-files
 for f in "$KIT"/tests/*.test.mjs; do
   case "$(basename "$f")" in
-    find-store.test.mjs|install-retired.test.mjs|install-ignores.test.mjs) ;; # test the kit's own new-brand helper and installer, which brand repos do not have
+    find-store.test.mjs|install-retired.test.mjs|install-ignores.test.mjs|install-app-profile.test.mjs) ;; # test the kit's own new-brand helper and installer, which brand repos do not have
     *) cp "$f" "tests/$(basename "$f")" ;;
   esac
 done
 # the pretend stores some tests start (customers.test.mjs logs in to one)
 [ -d "$KIT/tests/fixtures" ] && mkdir -p tests/fixtures && cp -R "$KIT/tests/fixtures/." tests/fixtures/
-[ -f design/seo-pages.json ] || cp "$KIT/seo-pages.json.example" design/seo-pages.json
+[ "$APP" = 1 ] || [ -f design/seo-pages.json ] || cp "$KIT/seo-pages.json.example" design/seo-pages.json
 # Scripts a brand repo had from before the kit, or the kit has dropped, that would otherwise keep
 # running: npm run qa runs every guard in scripts/qa, and a hook in .claude/settings.json kept
 # calling one (Nov 2026: editor-push-gate.mjs, from before the kit, failed the Windows tests).
@@ -105,7 +116,11 @@ for f in $RETIRED; do
     say "   retired $t with it (kept as $t.before-devote-kit)"
   fi
 done
-say "   DEVOTE-KIT.md, every script in scripts/ and scripts/qa/, the tests, design/seo-pages.json (fill in the brand and one URL per page type)"
+if [ "$APP" = 1 ]; then
+  say "   DEVOTE-KIT.md, every script in scripts/ and scripts/qa/, the tests"
+else
+  say "   DEVOTE-KIT.md, every script in scripts/ and scripts/qa/, the tests, design/seo-pages.json (fill in the brand and one URL per page type)"
+fi
 
 # --------------------------------------------------------------- .shopifyignore
 say "2. Protecting the merchant's theme editor settings"
@@ -173,25 +188,36 @@ if [ -f package.json ]; then
   node -e '
     const fs = require("fs");
     const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-    const add = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).scripts;
+    const all = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).scripts;
+    const app = process.argv[2] === "1";
+    const appKeys = process.argv[3].split(" ");
+    const add = app ? Object.fromEntries(appKeys.map((k) => [k, all[k]])) : all;
     if (!fs.existsSync("package.json.before-devote-kit")) fs.copyFileSync("package.json", "package.json.before-devote-kit");
     pkg.scripts = pkg.scripts || {};
+    const removed = [];
+    if (app) for (const [k, v] of Object.entries(all)) if (!appKeys.includes(k) && pkg.scripts[k] === v) { delete pkg.scripts[k]; removed.push(k); }
+    if (removed.length) console.log("   took out the theme scripts an earlier install added: " + removed.join(", "));
     let added = [];
     // npm init writes a "test" that only fails ("no test specified"); it counts as no script.
     for (const [k, v] of Object.entries(add)) if (!pkg.scripts[k] || /no test specified/.test(pkg.scripts[k])) { pkg.scripts[k] = v; added.push(k); }
     fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
     console.log(added.length ? "   added scripts: " + added.join(", ") : "   your scripts were already there");
-  ' "$KIT/package.json.example"
+  ' "$KIT/package.json.example" "$APP" "$APP_SCRIPTS"
 else
   node -e '
     const fs = require("fs");
     const add = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-    fs.writeFileSync("package.json", JSON.stringify({ private: true, ...add }, null, 2) + "\n");
-  ' "$KIT/package.json.example"
+    const app = process.argv[2] === "1";
+    const scripts = app ? Object.fromEntries(process.argv[3].split(" ").map((k) => [k, add.scripts[k]])) : add.scripts;
+    fs.writeFileSync("package.json", JSON.stringify(app ? { private: true, scripts } : { private: true, ...add }, null, 2) + "\n");
+  ' "$KIT/package.json.example" "$APP" "$APP_SCRIPTS"
   say "   created package.json"
 fi
 
 # ------------------------------------------------------- walk dependencies
+if [ "$APP" = 1 ]; then
+  say "4b. No page walks in an app, so no headless browsers to install"
+else
 say "4b. Installing what the design walk needs (headless Chrome driver)"
 # A cache in ~/.npm holding files owned by root (left by an old install run as admin) fails every
 # install with EACCES (one Mac, Nov 2026). One retry with a fresh cache gets past it, and the fix
@@ -219,6 +245,7 @@ elif PLAYWRIGHT_SKIP_BROWSER_GC=1 npx --no-install playwright install webkit >/d
   say "   installed WebKit (Safari's engine) for the browsers walk"
 else
   warn "   could not install WebKit: run PLAYWRIGHT_SKIP_BROWSER_GC=1 npx playwright install webkit (if it hangs unzipping, see the browsers walk section in DEVOTE-KIT.md)"
+fi
 fi
 ensure_lines .gitignore 'node_modules/' '/parity/' '.deploy.lock/' '/design/visual-baseline/' '.theme-incoming/'
 # An approval is one person's go for one release on this machine, used up by the release. Never shared through git.
@@ -288,5 +315,5 @@ fi
 say ""
 say "Done. Kit version $(cat .devote-kit-version)."
 grep -q 'FILL THIS IN' CLAUDE.md && say "Left to do: fill in the FILL THIS IN sections of CLAUDE.md."
-node scripts/qa/deploy-target.mjs >/dev/null 2>&1 || say "Left to do: package.json's deploy script needs --store, --theme and --domain. Ask for whatever is missing before finishing."
+[ "$APP" = 1 ] || node scripts/qa/deploy-target.mjs >/dev/null 2>&1 || say "Left to do: package.json's deploy script needs --store, --theme and --domain. Ask for whatever is missing before finishing."
 say "Then commit: git add -A && git commit -m 'Devote Shopify kit'"
