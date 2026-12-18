@@ -29,6 +29,34 @@ export async function servesShopify(domain, { maxHops = 3 } = {}) {
   }
 }
 
+/**
+ * What the store's own myshopify.com address does, for a --domain that is that address (no custom
+ * domain yet). shut: it sends visitors to the storefront password page. movedTo: the host it now
+ * redirects to, once a custom domain is set.
+ * @returns {Promise<{shut: boolean, movedTo: string|null}|null>} null when it could not be reached
+ */
+export async function ownAddress(store) {
+  const url = `https://${String(store).replace(/^https?:\/\//, "").replace(/\/$/, "")}/`;
+  let r;
+  try { r = await fetch(url, { redirect: "manual", headers: { "user-agent": "Mozilla/5.0 (Devote deploy)" } }); }
+  catch { return null; }
+  await r.arrayBuffer?.().catch(() => {});
+  const loc = r.headers.get("location");
+  if (r.status < 300 || r.status >= 400 || !loc) return { shut: false, movedTo: null };
+  const to = new URL(loc, url);
+  if (to.hostname.toLowerCase() !== new URL(url).hostname.toLowerCase()) return { shut: false, movedTo: to.hostname };
+  return { shut: onPasswordPage(to), movedTo: null };
+}
+
+/**
+ * The storefront password cookie for requests to live: only when live is the same store as the
+ * preview (no custom domain yet). Before launch on a custom domain, live is the old site.
+ */
+export function liveCookie(liveUrl, previewUrl, cookie) {
+  try { return cookie && new URL(liveUrl).origin === new URL(previewUrl).origin ? cookie : ""; }
+  catch { return ""; }
+}
+
 /** Set-Cookie lines to a Cookie header: "name=value; name2=value2". */
 export function cookiesFrom(setCookies) {
   return [].concat(setCookies || []).map((c) => String(c).split(";")[0].trim()).filter((c) => c.includes("=")).join("; ");

@@ -98,6 +98,10 @@ real domain still serves the old site, so deploy checks whether it is on Shopify
 not, runs every walk on `https://<store>.myshopify.com/?preview_theme_id=<id>` with that password.
 The speed walk then shows the old site for comparison only, and the review link uses the
 myshopify.com address. Without the password the walks say NOT CHECKED and the deploy exits 1.
+A store with no custom domain at all puts its own `.myshopify.com` address in `--domain` until
+launch: behind the storefront password it takes the same route, and the walks that open live send
+the password there too. Once that address redirects to a custom domain, deploy stops the walks until
+`--domain` names it.
 
 ### Match the design first, then run the checks once
 
