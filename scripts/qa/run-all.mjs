@@ -16,6 +16,8 @@ import { fileURLToPath } from "node:url";
 import { execCli, haveCli, repoPath, slashKeys } from "../platform.mjs";
 import { liveSyncedSources } from "../live-synced.mjs";
 import { themeCheckFiles } from "../shopify-json.mjs";
+import { kitOwns } from "../kit-files.mjs";
+import { isAppRepo } from "./deploy-target.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // find-state-pages.mjs calls the store, and qa runs on every push with no network: on 30 Nov 2026 a
@@ -70,9 +72,10 @@ if (!haveCli("shopify")) {
 // every push was blocked by problems nobody on the build had made, and pushes went out with
 // --no-verify. When a guard fails, it is run again on live as last synced: the theme as first pulled
 // (the commit in hard-coded-text-baseline.json ("from") when that file exists, otherwise the repo's
-// first commit), with each file a later Live Sync commit changed taken from that commit
-// (scripts/live-synced.mjs; on a long-lived repo, Dec 2026, years of other teams' live code failed
-// every push). The same starting point no-hard-coded-text.mjs uses. Each problem it prints there,
+// first commit), with each file a later Live Sync commit changed taken from that commit, and each
+// file the newest Live Sync left as master had it taken from that sync (scripts/live-synced.mjs; on
+// a long-lived repo, Dec 2026, years of other teams' live code failed every push). The same
+// starting point no-hard-coded-text.mjs uses. Each problem it prints there,
 // line numbers aside, may stay (as often as it was there). no-hard-coded-text.mjs keeps its own comparison.
 const ROOT = join(HERE, "..", "..");
 const OWN_BASELINE = new Set(["no-hard-coded-text.mjs"]);
@@ -139,11 +142,16 @@ function newProblems(guard, now) {
   return { lines, ref: tree.ref, what: tree.what };
 }
 
-const guards = readdirSync(HERE)
+const allGuards = readdirSync(HERE)
   .filter((f) => f.endsWith(".mjs") && !SKIP.has(f) && !f.endsWith("-walk.mjs"))
   .sort();
+// In a Shopify app the kit's guards have no theme folders to read; the app's own guards still run.
+const kitGuard = kitOwns(ROOT);
+const themeGuards = isAppRepo(ROOT) ? allGuards.filter((f) => kitGuard(`scripts/qa/${f}`)) : [];
+const guards = allGuards.filter((f) => !themeGuards.includes(f));
+if (themeGuards.length) notRun.push(`the kit's theme guards (${themeGuards.length}): this is a Shopify app (shopify.app.toml, no layout/), with no theme folders for them to read`);
 
-if (guards.length === 0) {
+if (allGuards.length === 0) {
   notRun.push("the guards (none written yet: see the table in CLAUDE.md for the first thirteen)");
 }
 

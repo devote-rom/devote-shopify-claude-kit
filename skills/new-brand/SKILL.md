@@ -49,7 +49,8 @@ Argument: `$ARGUMENTS` (optional: the store's website).
    out what you can: which theme it is, which sections are custom. The store is the one
    they gave. Ask only what the code cannot tell you, in one message: the preview theme
    to build on (or offer to create one), and anything unusual about the store. Put the
-   preview theme id and the store's real domain from step 1 (`--domain www.acme.com.au`)
+   preview theme id and the store's real domain from step 1 (`--domain www.acme.com.au`; with no
+   custom domain yet, the store's own `.myshopify.com` address until launch)
    into the `deploy` script in its `package.json`. The brand is not ready until
    `node scripts/qa/deploy-target.mjs` passes in that folder: without the store, the preview
    theme and the domain, deploys cannot push or skip the SEO, accessibility and speed checks.

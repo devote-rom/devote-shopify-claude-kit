@@ -44,7 +44,7 @@ const WALK_STUB = (real) => `${real ? `export * from "./${real}";\n` : ""}import
 import { basename } from "node:path";
 import { isMain } from "../platform.mjs";
 if (isMain(import.meta.url)) {
-  appendFileSync(process.env.WALK_LOG, JSON.stringify({ walk: basename(process.argv[1], ".mjs"), pages: Object.fromEntries(Object.entries(process.env).filter(([k]) => /_PAGES$/.test(k))) }) + "\\n");
+  appendFileSync(process.env.WALK_LOG, JSON.stringify({ walk: basename(process.argv[1], ".mjs"), pages: Object.fromEntries(Object.entries(process.env).filter(([k]) => /_PAGES$/.test(k))), preview: process.env.PREVIEW_URL || "", live: process.env.LIVE_URL || "", cookie: process.env.PREVIEW_COOKIE || "", prelaunch: process.env.PRELAUNCH || "" }) + "\\n");
   if (process.env.PENDING_SHOTS && basename(process.argv[1]) === "visual-walk.mjs") {
     mkdirSync("parity/visual", { recursive: true });
     writeFileSync("parity/visual/pending.json", JSON.stringify({ at: "test", shots: process.env.PENDING_SHOTS.split(",") }));
@@ -241,7 +241,7 @@ test("login-only walks with no walk that opens live confirming it count as faile
   try {
     const r = deploy({ ...LOGIN_ONLY, FAIL_LIVE_COMPARE_WALK: "0", FAIL_SPEED_WALK: "0" });
     assert.equal(r.status, 1, r.stdout + r.stderr);
-    assert.match(r.stdout, /no walk that opens live \(carry-over, forms, live comparison, speed\) ran and confirmed/);
+    assert.match(r.stdout, /no walk that opens live \(carry-over, forms, live comparison, journeys, speed\) ran and confirmed/);
     assert.match(r.stdout, /but SEO and accessibility and widths .* failed\. Not ready to hand over/);
     assert.equal(pass(), null, "no QA pass");
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -270,6 +270,17 @@ test("forms and carry-over that find the store login-only are NOT CHECKED with t
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("journeys finding the store login-only is NOT CHECKED and confirmation enough: it only says so when live sent guests to login too", () => {
+  const { dir, deploy, pass } = setup();
+  try {
+    const r = deploy({ FAIL_JOURNEYS_WALK: "3" });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /NOT CHECKED: journeys, because the store is login-only/);
+    assert.doesNotMatch(r.stdout, /journeys all passed/);
+    assert.ok(pass().notRun.includes("journeys (the store is login-only)"), JSON.stringify(pass().notRun));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("forms or carry-over finding the store login-only is confirmation enough: both only say so when live sent them to login", () => {
   const { dir, deploy, pass } = setup();
   try {
@@ -277,5 +288,64 @@ test("forms or carry-over finding the store login-only is confirmation enough: b
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.match(r.stdout, /NOT CHECKED: forms, because the store is login-only/);
     assert.ok(pass().notRun.includes("forms (the store is login-only)"), JSON.stringify(pass().notRun));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// A store with no custom domain yet: --domain is its own myshopify.com address, behind the storefront
+// password. fetch is faked in deploy.mjs (NODE_OPTIONS --import), as Shopify answered on a real one:
+// / sends a guest to /password; once a custom domain is set, / redirects to it.
+const OWN_FETCH = (movedTo) => `
+const real = globalThis.fetch;
+globalThis.fetch = async (url, opts = {}) => {
+  const u = new URL(String(url));
+  if (u.hostname !== "acme.myshopify.com") return real(url, opts);
+  const res = (o) => { const r = new Response(o.body ?? "", { status: o.status || 200, headers: { "powered-by": "Shopify", ...o.headers } }); const sc = o.setCookie || []; r.headers.getSetCookie = () => sc; return r; };
+  ${movedTo ? `return res({ status: 301, headers: { location: "https://${movedTo}" + u.pathname } });` : ""}
+  const open = /unlocked=1/.test(String(opts.headers?.cookie || ""));
+  if (u.pathname === "/password" && opts.method === "POST") return res({ status: 302, headers: { location: "/" }, setCookie: ["unlocked=1; path=/"] });
+  if (u.pathname === "/password") return res({ body: '<input name="authenticity_token" value="t">', setCookie: ["_shopify_s=a; path=/"] });
+  if (!open) return res({ status: 302, headers: { location: "https://acme.myshopify.com/password" } });
+  return res({ body: "<html></html>" });
+};
+`;
+
+function ownAddressDeploy(movedTo, extraEnv = {}) {
+  const { dir, deploy, ran } = setup();
+  const preload = join(dir, "own-fetch.mjs");
+  writeFileSync(preload, OWN_FETCH(movedTo));
+  const r = deploy({ NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`, ...extraEnv }, "--domain", "acme.myshopify.com");
+  return { dir, r, ran };
+}
+
+test("own myshopify address behind the password: the walks open the preview there with the password cookie", () => {
+  const { dir, r, ran } = ownAddressDeploy(null, { STOREFRONT_PASSWORD: "pw" });
+  try {
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /with the storefront password, because acme\.myshopify\.com has no custom domain yet/);
+    const a11y = ran("a11y-walk");
+    assert.equal(a11y.preview, "https://acme.myshopify.com/?preview_theme_id=2");
+    assert.match(a11y.cookie, /unlocked=1/);
+    assert.equal(a11y.prelaunch, "1");
+    assert.equal(ran("forms-walk").live, "https://acme.myshopify.com/");
+    assert.equal(ran("live-compare-walk"), undefined);
+    assert.match(r.stdout, /Review link: https:\/\/acme\.myshopify\.com\/\?preview_theme_id=2/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("own myshopify address behind the password, no password: NOT CHECKED, no walk runs", () => {
+  const { dir, r, ran } = ownAddressDeploy(null);
+  try {
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /NOT CHECKED: acme\.myshopify\.com has no custom domain yet.*storefront password/);
+    assert.equal(ran("a11y-walk"), undefined);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("own myshopify address that now redirects to a custom domain: NOT CHECKED until --domain names it", () => {
+  const { dir, r, ran } = ownAddressDeploy("www.something.com.au", { STOREFRONT_PASSWORD: "pw" });
+  try {
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /NOT CHECKED: acme\.myshopify\.com now redirects to www\.something\.com\.au.*--domain www\.something\.com\.au/);
+    assert.equal(ran("a11y-walk"), undefined);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

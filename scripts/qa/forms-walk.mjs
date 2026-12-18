@@ -20,7 +20,7 @@
 // destination declares it with data-replaces-form="<signature>" (for example
 // data-replaces-form="klaviyo:AbC123"), and only after it was checked to land in the same list
 // or inbox. See "Forms keep their destination" in DEVOTE-KIT.md.
-import { cookieHeader, landedElsewhere, mergeCookies } from "./preview-session.mjs";
+import { cookieHeader, landedElsewhere, liveCookie, mergeCookies } from "./preview-session.mjs";
 import { LOGIN_ONLY_EXIT, loginOnly, loginOnlyLine } from "./login-only.mjs";
 import { isMain } from "../platform.mjs";
 import { pacedFetch } from "./pace.mjs";
@@ -133,10 +133,11 @@ async function main() {
   const cookie = mergeCookies(pass, (first?.headers.getSetCookie?.() || []).map((c) => c.split(";")[0]).join("; "));
   const theme = new URL(PREVIEW).searchParams.get("preview_theme_id");
   const previewBase = new URL(PREVIEW).origin;
+  const livePass = liveCookie(LIVE, PREVIEW, pass);
   const themeOf = (html) => (html.match(/"themeId":"(\d+)"|\btheme_id:\s*(\d+)/) || []).slice(1).find(Boolean);
   const previewOf = (path) => { const u = new URL(path, previewBase); u.searchParams.set("preview_theme_id", theme); return u.toString(); };
 
-  const home = await get(base + "/");
+  const home = await get(base + "/", livePass);
   if (!home) {
     // Live's homepage sent to its login page: the store is open to logged-in customers only, and a
     // logged-out walk has no page to compare. Only live counts; the preview alone is a defect. Before
@@ -147,9 +148,9 @@ async function main() {
     process.exit(gated ? LOGIN_ONLY_EXIT : 1);
   }
   const paths = new Set(["/"]);
-  const index = await get(base + "/sitemap.xml");
+  const index = await get(base + "/sitemap.xml", livePass);
   for (const sm of pagesFromSitemap(index || "").filter((u) => /sitemap_pages/.test(u))) {
-    for (const u of pagesFromSitemap((await get(sm)) || "")) paths.add(new URL(u).pathname);
+    for (const u of pagesFromSitemap((await get(sm, livePass)) || "")) paths.add(new URL(u).pathname);
   }
   for (const re of [/href="(\/(?:collections\/[^/"?#]+\/)?products\/[^"?#]+)"/, /href="(\/collections\/[^/"?#]+)"/]) {
     const m = home.match(re); if (m) paths.add(m[1]);
@@ -159,7 +160,7 @@ async function main() {
   const issues = [], notChecked = [];
   let withForms = 0;
   for (const path of paths) {
-    const lh = await get(new URL(path, base).toString());
+    const lh = await get(new URL(path, base).toString(), livePass);
     const liveMiss = lastMiss;
     const ph = await get(previewOf(path), cookie);
     await sleep(300);

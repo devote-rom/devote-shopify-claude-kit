@@ -457,14 +457,19 @@ export const NAVIGATED = /Execution context was destroyed|Cannot find context wi
 // local page, 7 Dec 2026). So a successful read counts only if the page is not the login page.
 export async function readSettled(page, read, wantedUrl, { waitMs = 10000 } = {}) {
   const asked = new URL(wantedUrl).pathname;
-  const unlessLogin = (data) => (onLoginPage(page.url(), asked) ? { error: "the store's login page came back, not the page (the store is open to logged-in customers only)" } : { data });
+  const LOGIN = { error: "the store's login page came back, not the page (the store is open to logged-in customers only)" };
+  const unlessLogin = (data) => (onLoginPage(page.url(), asked) ? LOGIN : { data });
   try {
     return unlessLogin(await page.evaluate(read));
   } catch (e) {
-    if (!NAVIGATED.test(e.message)) return { error: `could not read the page: ${e.message}` };
+    if (!NAVIGATED.test(e.message)) {
+      if (!onLoginPage(page.url(), asked)) await page.waitForNavigation({ waitUntil: "load", timeout: Math.min(waitMs, 3000) }).catch(() => {});
+      return onLoginPage(page.url(), asked) ? LOGIN : { error: `could not read the page: ${e.message}` };
+    }
   }
   await page.waitForNavigation({ waitUntil: "load", timeout: waitMs }).catch(() => {});
   const landed = new URL(page.url());
+  if (onLoginPage(landed, asked)) return LOGIN;
   if (landed.pathname !== asked) return { error: `the page went to ${landed.pathname} while it was read (a login gate or a redirect)` };
   try {
     return unlessLogin(await page.evaluate(read));

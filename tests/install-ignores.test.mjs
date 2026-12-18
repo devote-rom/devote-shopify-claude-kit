@@ -21,24 +21,33 @@ function install(repo, bin) {
   assert.equal(r.status, 0, r.stdout + r.stderr);
 }
 
+const put = (f, body) => { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, body); };
+
+// A theme repo with the given ignore files, installed into twice. npm, npx and claude are stubs
+// that do nothing, so there is no network.
+function installedTwice(dir, gitignore, shopifyignore) {
+  const repo = join(dir, "repo"), bin = join(dir, "bin");
+  put(join(repo, "sections", "main.liquid"), "<p>x</p>\n");
+  put(join(repo, ".gitignore"), gitignore);
+  if (shopifyignore !== undefined) put(join(repo, ".shopifyignore"), shopifyignore);
+  execFileSync("git", ["init", "-q"], { cwd: repo, env: GIT_ENV });
+  for (const cli of ["npm", "npx", "claude"]) {
+    put(join(bin, cli), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(bin, cli), 0o755);
+  }
+  install(repo, bin);
+  install(repo, bin);
+  return repo;
+}
+
+const ignored = (repo, path) => spawnSync("git", ["check-ignore", "-q", "--no-index", path], { cwd: repo, env: GIT_ENV }).status === 0;
+
 test("ignore lines are added one by one, never skipped because one of them is already there", { skip: !inKit }, () => {
   const dir = mkdtempSync(join(tmpdir(), "install-ignores-"));
-  const repo = join(dir, "repo"), bin = join(dir, "bin");
   try {
-    const put = (f, body) => { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, body); };
-    put(join(repo, "sections", "main.liquid"), "<p>x</p>\n");
     // Saved on Windows, with CRLF line ends: grep on macOS read "/parity/\r" as another line and
     // added /parity/ again on every install.
-    put(join(repo, ".gitignore"), "node_modules/\r\n/parity/\r\n");
-    put(join(repo, ".shopifyignore"), "design/\n");
-    execFileSync("git", ["init", "-q"], { cwd: repo, env: GIT_ENV });
-    // No network: npm, npx and claude are stubs that do nothing.
-    for (const cli of ["npm", "npx", "claude"]) {
-      put(join(bin, cli), "#!/bin/sh\nexit 0\n");
-      chmodSync(join(bin, cli), 0o755);
-    }
-    install(repo, bin);
-    install(repo, bin);
+    const repo = installedTwice(dir, "node_modules/\r\n/parity/\r\n", "design/\n");
 
     const lines = (f) => readFileSync(join(repo, f), "utf8").split(/\r?\n/).filter(Boolean);
     const git = lines(".gitignore"), shop = lines(".shopifyignore");
@@ -48,5 +57,37 @@ test("ignore lines are added one by one, never skipped because one of them is al
     for (const l of ["config/settings_data.json", "templates/*.json", "sections/*.json", "locales/*.json", ".theme-incoming/", "node_modules/", "parity/", "design/", "scripts/"]) {
       assert.equal(shop.filter((x) => x === l).length, 1, `.shopifyignore should list ${l} once:\n${shop.join("\n")}`);
     }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// DEVOTE-KIT.md says to commit releases.log after a release, and a brand .gitignore with *.log hid
+// it: git status never showed it and it had to be added with git add -f (15 Dec 2026).
+test("releases.log is not ignored when a rule in .gitignore would hide it, and the exception is added once", { skip: !inKit }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "install-ignores-"));
+  try {
+    const repo = installedTwice(dir, "node_modules/\n*.log\n");
+    assert.equal(ignored(repo, "releases.log"), false, "releases.log should not be ignored after install");
+    assert.equal(ignored(repo, "npm-debug.log"), true, "other .log files should stay ignored");
+    const git = readFileSync(join(repo, ".gitignore"), "utf8").split(/\r?\n/);
+    assert.equal(git.filter((x) => x === "!releases.log").length, 1, git.join("\n"));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("an exception for releases.log above the rule that hides it is not enough: one is added below", { skip: !inKit }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "install-ignores-"));
+  try {
+    const repo = installedTwice(dir, "!releases.log\nlogs/\n*.log\n");
+    assert.equal(ignored(repo, "releases.log"), false, "releases.log should not be ignored after install");
+    const git = readFileSync(join(repo, ".gitignore"), "utf8").split(/\r?\n/).filter(Boolean);
+    assert.equal(git.lastIndexOf("!releases.log") > git.indexOf("*.log"), true, git.join("\n"));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("no exception for releases.log is added when nothing hides it", { skip: !inKit }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "install-ignores-"));
+  try {
+    const repo = installedTwice(dir, "node_modules/\n");
+    assert.equal(ignored(repo, "releases.log"), false);
+    assert.equal(readFileSync(join(repo, ".gitignore"), "utf8").includes("releases.log"), false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -3,7 +3,7 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cookiesFrom, landedElsewhere, mergeCookies, onLoginPage, onPasswordPage, servesShopify, settledRead, unlock, walkTarget } from "../scripts/qa/preview-session.mjs";
+import { cookiesFrom, landedElsewhere, liveCookie, mergeCookies, onLoginPage, onPasswordPage, ownAddress, servesShopify, settledRead, unlock, walkTarget } from "../scripts/qa/preview-session.mjs";
 
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
@@ -176,6 +176,15 @@ test("settledRead: a guest sent to login is not checked, whether the read broke 
   assert.deepEqual(await settled(fakePage(login, []), "/account/login"), { data: "read" });
 });
 
+test("settledRead: any read that broke while the page went to the login page is the login gate", async () => {
+  const login = "https://example.com/account/login";
+  const NULL_HEAD = "Cannot read properties of null (reading 'appendChild')";
+  assert.match((await settled(fakePage("https://example.com/products/x", [{ go: login, fail: NULL_HEAD }]), "/products/x")).error, /login page came back/);
+  let now = "https://example.com/products/x";
+  const later = { at: () => now, read: async () => { setTimeout(() => (now = login), 0); throw new Error(NULL_HEAD); } };
+  assert.match((await settledRead(later.at, later.read, "/products/x", { waitMs: 5 })).error, /login page came back/, "the redirect landed just after the read broke");
+});
+
 test("settledRead: a page that reloads itself is read again, once", async () => {
   const u = "https://example.com/cart";
   assert.deepEqual(await settled(fakePage(u, [{ fail: DESTROYED }]), "/cart"), { data: "read" });
@@ -217,4 +226,33 @@ test("landedElsewhere: Lighthouse ending on the login or password page is not th
   assert.equal(landedElsewhere("https://example.com/products/x?pb=0", "https://example.com/products/x"), "");
   assert.equal(landedElsewhere("https://example.com/products/x", "https://example.com/en-au/products/x"), "", "a market redirect is still the page");
   assert.equal(landedElsewhere("https://example.com/account/login", "https://example.com/account/login"), "", "the login page asked for is measured");
+});
+
+// --domain is the store's own myshopify.com address when it has no custom domain yet.
+test("ownAddress: behind the storefront password is shut", async () => {
+  const calls = stub([{ status: 302, headers: { location: "https://something.myshopify.example/password", "powered-by": "Shopify" } }]);
+  assert.deepEqual(await ownAddress("something.myshopify.example"), { shut: true, movedTo: null });
+  assert.equal(calls[0].url, "https://something.myshopify.example/");
+  assert.equal(calls[0].opts.redirect, "manual");
+});
+
+test("ownAddress: a store that now has a custom domain redirects to it", async () => {
+  stub([{ status: 301, headers: { location: "https://www.example.com.au/" } }]);
+  assert.deepEqual(await ownAddress("something.myshopify.example"), { shut: false, movedTo: "www.example.com.au" });
+});
+
+test("ownAddress: an open store answers itself; an unreachable one is unknown", async () => {
+  stub([{ status: 200, headers: { "powered-by": "Shopify" } }]);
+  assert.deepEqual(await ownAddress("something.myshopify.example"), { shut: false, movedTo: null });
+  stub([{ status: 302, headers: { location: "/en-au/password" } }]);
+  assert.deepEqual(await ownAddress("something.myshopify.example"), { shut: true, movedTo: null });
+  stub([new Error("ENOTFOUND")]);
+  assert.equal(await ownAddress("something.myshopify.example"), null);
+});
+
+test("liveCookie: the storefront password cookie goes to live only when live is the same store as the preview", () => {
+  assert.equal(liveCookie("https://something.myshopify.example/", "https://something.myshopify.example/?preview_theme_id=1", "a=1"), "a=1");
+  assert.equal(liveCookie("https://www.example.com.au/", "https://something.myshopify.example/?preview_theme_id=1", "a=1"), "", "the old site never gets the store's cookie");
+  assert.equal(liveCookie("https://something.myshopify.example/", "https://something.myshopify.example/?preview_theme_id=1", ""), "");
+  assert.equal(liveCookie("not a url", "https://something.myshopify.example/", "a=1"), "");
 });

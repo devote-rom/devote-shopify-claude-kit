@@ -34,9 +34,14 @@ start ("Updating the Devote kit in this repo first.") and one line when done.
      all of it and only add the `@DEVOTE-KIT.md` line and the template's headings it lacks.
 6. If CLAUDE.md still has a FILL THIS IN section, fill it from the code and ask only what
    the code cannot answer.
+
+   **In a Shopify app** (`shopify.app.toml` and no `layout/`; install.sh says "installing the app
+   profile"), skip steps 7 to 11: an app has no preview theme, live domain, storefront catalogue or
+   theme baselines. Go on from step 12.
 7. **Setup is not finished until the `deploy` script in package.json has all three:**
    `--store` (the `.myshopify.com` address), `--theme` (the preview theme id) and `--domain`
-   (the store's real domain, e.g. `www.acme.com.au`). Without the domain, every deploy skips
+   (the store's real domain, e.g. `www.acme.com.au`; a store with no custom domain yet uses its own
+   `.myshopify.com` address until launch). Without the domain, every deploy skips
    the SEO, accessibility and speed checks. Read what you can from CLAUDE.md,
    `shopify theme list --store <store>` and the live site. For anything still missing, ask the
    person in one message ("To finish setting up I need: ...") and wait for the answer. Do not
@@ -64,7 +69,8 @@ start ("Updating the Devote kit in this repo first.") and one line when done.
    straight after install, on errors nobody on the build made.
 11. `scripts/qa/no-hard-coded-text.mjs` and every other guard in `npm run qa` treat the repo's
    first commit as the theme as first pulled, with each file a later `Live Sync` commit changed
-   taken from that commit: a problem live had then passes. Read `git log --reverse --format='%h %s' | head`. If the first commit is not the theme
+   taken from that commit, and each file the newest Live Sync left as master had it where the
+   branch began: a problem live had then passes. Read `git log --reverse --format='%h %s' | head`. If the first commit is not the theme
    as downloaded (an empty start, or a fresh theme added in a later commit) and
    `scripts/qa/hard-coded-text-baseline.json` does not exist, run
    `node scripts/qa/no-hard-coded-text.mjs --write-baseline --from <the commit that added the

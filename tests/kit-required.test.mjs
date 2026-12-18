@@ -17,6 +17,7 @@ const DISK = new Set([
   "/work/bare/layout", "/work/bare/sections",
   "/work/brand/layout", "/work/brand/templates", "/work/brand/.devote-kit-version",
   "/work/app/shopify.app.toml",
+  "/work/odd/shopify.app.toml", "/work/odd/layout",
   "/work/notes",
 ]);
 // On Windows the hook resolves /work/bare to D:\work\bare, so the pretend disk is looked up without
@@ -123,4 +124,19 @@ test("a store push sent through the PowerShell tool is read like one sent throug
     const pull = hook("PowerShell", "shopify theme pull --store x");
     assert.doesNotMatch(pull.stdout, /"deny"/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// A Shopify app without the kit is still blocked, but setup gives it the app profile: no theme
+// deploy target to ask for (an app has no preview theme or live domain, 15 Dec 2026).
+test("an app without the kit is told setup installs the app profile, not theme deploy checks", { skip: !inKit }, async () => {
+  const { editVerdict, bashVerdict } = await import("../hooks/kit-required.mjs");
+  for (const msg of [editVerdict("/work/app/extensions/block/x.liquid", { exists }), bashVerdict("shopify app deploy", "/work/app", { exists })]) {
+    assert.match(msg || "", /BLOCKED/);
+    assert.match(msg, /app profile/);
+    assert.doesNotMatch(msg, /speed, SEO, accessibility/);
+  }
+  assert.doesNotMatch(bashVerdict("shopify app deploy", "/work/odd", { exists }) || "", /app profile/, "shopify.app.toml beside layout/ is a theme to install.sh, so no app profile");
+  const theme = editVerdict("/work/bare/sections/main-product.liquid", { exists });
+  assert.match(theme, /speed, SEO, accessibility/);
+  assert.doesNotMatch(theme, /app profile/);
 });

@@ -27,12 +27,12 @@ import { gitBashPath, isMain } from "../scripts/platform.mjs";
 const THEME_DIRS = new Set(["sections", "snippets", "blocks", "layout", "assets", "templates", "config", "locales"]);
 const fsExists = (p) => existsSync(p);
 
-/** The theme or app folder a path sits in, or null. A theme has layout/ and sections/ or templates/. */
+/** The theme or app folder a path sits in, or null. A theme has layout/ and sections/ or templates/; an app has shopify.app.toml and no layout/, as install.sh decides. */
 export function projectRoot(path, exists = fsExists) {
   let dir = resolve(path);
   for (let i = 0; i < 40; i++) {
     const isTheme = exists(join(dir, "layout")) && (exists(join(dir, "sections")) || exists(join(dir, "templates")));
-    if (isTheme || exists(join(dir, "shopify.app.toml"))) return { root: dir, kind: isTheme ? "theme" : "app" };
+    if (isTheme || exists(join(dir, "shopify.app.toml"))) return { root: dir, kind: isTheme || exists(join(dir, "layout")) ? "theme" : "app" };
     const up = dirname(dir);
     if (up === dir) return null;
     dir = up;
@@ -42,11 +42,16 @@ export function projectRoot(path, exists = fsExists) {
 
 const hasKit = (root, exists) => exists(join(root, ".devote-kit-version"));
 
-const SETUP = (root) =>
+const GIVES = {
+  theme: "The kit is what gives this work its safety gate, its deploy checks (speed, SEO, accessibility, forms, " +
+    "what the live theme does) and its reviews.",
+  app: "In an app, setup installs the kit's app profile: its safety gate, npm run qa and its reviews, with no theme " +
+    "deploy target to fill in.",
+};
+const SETUP = (root, kind = "theme") =>
   `Set up the Devote Shopify kit first: run the /devote-shopify:setup skill in ${root} (or /devote-shopify:new-brand ` +
   "if this store has no brand folder in ~/Devote yet), tell the person in one line, then carry on. " +
-  "The kit is what gives this work its safety gate, its deploy checks (speed, SEO, accessibility, forms, " +
-  "what the live theme does) and its reviews. Do not work around this by editing or pushing from another folder.";
+  `${GIVES[kind] || GIVES.theme} Do not work around this by editing or pushing from another folder.`;
 
 /** Why a file edit must wait for the kit, or null to let it through. */
 export function editVerdict(filePath, { exists = fsExists } = {}) {
@@ -57,7 +62,7 @@ export function editVerdict(filePath, { exists = fsExists } = {}) {
   const inTheme = found.kind === "theme" && THEME_DIRS.has(rel[0]);
   const inApp = found.kind === "app" && (rel[0] === "extensions" || rel[0] === "app" || rel[0] === "shopify.app.toml");
   if (!inTheme && !inApp) return null;
-  return `BLOCKED. ${found.root} is a Shopify ${found.kind} without the Devote kit, so this edit would skip every Devote check. ${SETUP(found.root)}`;
+  return `BLOCKED. ${found.root} is a Shopify ${found.kind} without the Devote kit, so this edit would skip every Devote check. ${SETUP(found.root, found.kind)}`;
 }
 
 const STORE_WRITE = /(?:^|[;&|`(/]|\s)(?:npx\s+|pnpm\s+dlx\s+|bunx\s+|yarn\s+)?shopify\s+(?:theme\s+(?:push|share|publish|delete)|app\s+(?:deploy|release))\b/;
@@ -94,7 +99,7 @@ export function bashVerdict(command, cwd, { exists = fsExists } = {}) {
       "with none of the Devote checks. Work from the brand's folder in ~/Devote and deploy with npm run deploy. " +
       "If the store has no folder yet, run the /devote-shopify:new-brand skill.";
   }
-  return `BLOCKED. ${found.root} has no Devote kit, so this would send code to a store with none of the Devote checks. ${SETUP(found.root)}`;
+  return `BLOCKED. ${found.root} has no Devote kit, so this would send code to a store with none of the Devote checks. ${SETUP(found.root, found.kind)}`;
 }
 
 const deny = (reason) => {

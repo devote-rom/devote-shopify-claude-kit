@@ -261,6 +261,7 @@ test("robots.txt: needs a Sitemap line and must not block everything", () => {
 // A page that navigates while it is read used to throw out of the walk and end the SEO check
 // (a login-gated B2B store, 1 Dec 2026). readSettled waits, reads once more, or says why not.
 import { readSettled } from "../scripts/qa/seo-walk.mjs";
+import { loginOnly } from "../scripts/qa/login-only.mjs";
 
 function fakePage({ errors = [], url = "https://shop.test/products/x", afterNav = url }) {
   let current = url;
@@ -281,9 +282,12 @@ test("a page that reloads itself while read is read again", async () => {
   assert.deepEqual(await readSettled(fakePage({ errors: [DESTROYED] }), () => {}, WANTED, { waitMs: 1 }), { data: { h1s: [] } });
 });
 
-test("a page that a login gate sends elsewhere while read is NOT CHECKED, not read as the page", async () => {
+test("a page that a login gate sends to the login page while read is the login gate, counted as login-only", async () => {
   const r = await readSettled(fakePage({ errors: [DESTROYED], afterNav: "https://shop.test/account/login" }), () => {}, WANTED, { waitMs: 1 });
-  assert.match(r.error, /went to \/account\/login/);
+  assert.match(r.error, /login page came back/);
+  assert.equal(loginOnly([{ path: "/", reason: r.error }, { path: new URL(WANTED).pathname, reason: r.error }]), true);
+  const other = await readSettled(fakePage({ errors: [DESTROYED], afterNav: "https://shop.test/pages/elsewhere" }), () => {}, WANTED, { waitMs: 1 });
+  assert.match(other.error, /went to \/pages\/elsewhere/, "a redirect to any other page is still not the login gate");
   assert.equal(r.data, undefined);
 });
 
@@ -294,16 +298,25 @@ test("a page that keeps navigating is NOT CHECKED, and the walk does not throw",
 
 test("any other read error is NOT CHECKED with its message, without a retry", async () => {
   const page = fakePage({ errors: ["document.head is null"] });
-  let waited = false;
-  page.waitForNavigation = async () => { waited = true; };
+  const evaluate = page.evaluate;
+  let reads = 0;
+  page.evaluate = async (...a) => { reads++; return evaluate(...a); };
   const r = await readSettled(page, () => {}, WANTED, { waitMs: 1 });
   assert.match(r.error, /document\.head is null/);
-  assert.equal(waited, false);
+  assert.equal(reads, 1);
 });
 
 // A login-gated store loads the page, then sends a guest to /account/login with JavaScript. The read
 // after the walk's wait then succeeds on the login page, and the walk reported the login page's
 // title and tags under the page's name (reproduced on a local page, 7 Dec 2026).
+test("a read that broke with any error while a login gate sent the page to login is the login gate", async () => {
+  const NULL_BODY = "Cannot read properties of null (reading 'querySelectorAll')";
+  const r = await readSettled(fakePage({ errors: [NULL_BODY], afterNav: "https://shop.test/account/login" }), () => {}, WANTED, { waitMs: 1 });
+  assert.match(r.error, /login page came back/);
+  const stayed = await readSettled(fakePage({ errors: [NULL_BODY] }), () => {}, WANTED, { waitMs: 1 });
+  assert.equal(stayed.error, `could not read the page: ${NULL_BODY}`, "the same error on a page that stayed put is still reported as it is");
+});
+
 test("a page already on the store's login page when read is NOT CHECKED, not read as the page", async () => {
   const r = await readSettled(fakePage({ url: "https://shop.test/account/login" }), () => {}, WANTED, { waitMs: 1 });
   assert.match(r.error, /login page came back/);

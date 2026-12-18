@@ -85,10 +85,12 @@ out, nothing but its login page. A walk that found the homepage (or every page i
 the login page, and nothing else wrong, says "the store is login-only" once and exits 3, and deploy
 lists it as NOT CHECKED: not passed, and not a failed handover, or the deploy could never pass on
 that store. The QA pass carries it to the person approving, who checks those pages by hand while
-logged in. Deploy accepts that only when the carry-over, forms, live comparison or speed walk, which
-open live too, found live sends guests to login as well; otherwise the preview may be the gate, and
-it fails. A
+logged in. Deploy accepts that only when the carry-over, forms, live comparison, journeys or speed
+walk, which open live too, found live sends guests to login as well; otherwise the preview may be the
+gate, and it fails. A
 public store with one customer-only page is not login-only: that page stays NOT CHECKED and fails.
+On a login-only store the journeys walk runs only the `"customers"` journeys (see "Logged in as each
+customer type").
 
 For a store that has not launched, put the storefront password in `.storefront-password` in the
 repo root (one line, gitignored by `install.sh`), or set `STOREFRONT_PASSWORD`. Until launch the
@@ -96,6 +98,10 @@ real domain still serves the old site, so deploy checks whether it is on Shopify
 not, runs every walk on `https://<store>.myshopify.com/?preview_theme_id=<id>` with that password.
 The speed walk then shows the old site for comparison only, and the review link uses the
 myshopify.com address. Without the password the walks say NOT CHECKED and the deploy exits 1.
+A store with no custom domain at all puts its own `.myshopify.com` address in `--domain` until
+launch: behind the storefront password it takes the same route, and the walks that open live send
+the password there too. Once that address redirects to a custom domain, deploy stops the walks until
+`--domain` names it.
 
 ### Match the design first, then run the checks once
 
@@ -484,8 +490,9 @@ lock) gets `{% # hard-coded-ok: <why> %}` on its line or the line above; the rea
 attribute, a string printed without `| t`, a worded `| default:` and a label passed to `render` or
 assigned as a literal, in `sections/`, `snippets/` and `blocks/`. It compares each file with live
 as last synced: the theme as it was first pulled (the repo's first commit), with each file a later
-`Live Sync` commit changed taken from that commit, so text live already had passes and only what
-the build added fails. Files that page builders and apps write (PageFly, GemPages,
+`Live Sync` commit changed taken from that commit, and each file the newest Live Sync left exactly as
+master (or main) had it where the branch began taken as live's too, so text live already had passes
+and only what the build added fails. Files that page builders and apps write (PageFly, GemPages,
 Locksmith, the editor's generated blocks) are skipped, because their text is edited in that app.
 If the first commit is not the theme as downloaded (a fresh Horizon added in a later commit), record
 that commit once: `node scripts/qa/no-hard-coded-text.mjs --write-baseline --from <commit>`, and
@@ -647,6 +654,14 @@ KNOWN items go in the handover report like WARNs.
 ## Apps
 
 Delete this section in a theme repo.
+
+- **An app repo gets the app profile.** A repo with `shopify.app.toml` and no `layout/` has no
+  preview theme or live domain, so install.sh leaves out the theme deploy, approve and release
+  scripts, the walks and their browsers and `design/seo-pages.json`. It keeps
+  the ship gate, the review scripts and `npm run qa`: theme check (it lints theme app extensions)
+  and the app's own guards in `scripts/qa/`. The kit's guards read theme folders, so in an app they
+  are listed as NOT CHECKED, not run. Setup skips the deploy target, the catalogue and the theme
+  baselines.
 
 - **GraphQL, not REST.** REST is legacy.
 - **One API version, in one module.** Versions are quarterly with a limited
@@ -1143,7 +1158,8 @@ Each of these reached a client review once. They are here so they reach nobody e
   Never ship photos in `assets/` as fallbacks, and never add a "default image file" text
   field beside a picker: it is a second image setting nobody asked for.
   `python3 scripts/upload-files.py --store <store> <files>` uploads and prints the
-  `shopify://shop_images/...` value to put in the template.
+  `shopify://shop_images/...` value to put in the template (`shopify://files/videos/...` for a
+  video, and the Files CDN url for anything else, such as audio or a PDF).
 - **Turn on the cart drawer opening on add.** Horizon only opens the drawer when a product is
   added if Theme settings > Cart > "Open cart drawer when a product is added" is on
   (`auto_open_cart_drawer`), and it ships off. Without it the add looks like it did nothing.
@@ -1265,7 +1281,12 @@ branch merges into main.
    never `--no-verify`. A guard problem live already had passes; only problems the build adds
    fail. Live is the theme as first pulled (the repo's first commit, or the `from` commit in
    `hard-coded-text-baseline.json`), with each file a later commit whose subject starts
-   `Live Sync` (not a merge) changed taken from that commit. A `Staging Sync` is not live. Commit
+   `Live Sync` (not a merge) changed taken from that commit. A file the newest Live Sync left alone is
+   live's when it is exactly as master (or main) had it where the branch left master: releases reach
+   master through merges, and the pull found it the same as live. A file the branch changed before
+   that sync, or a release not yet finished into master, is not. This trusts master (or main, or
+   origin's) to hold only releases that went live: merge a release into master only once it is live.
+   A `Staging Sync` is not live. Commit
    every pull of live as `Live Sync ...` and nothing else under that name: the task's own lines in
    a `Live Sync` commit, a hand merge with live's change included, pass as live's. A push in another repo (plain `cd` and git steps, a git step's
    output through `2>&1 | tail -N` or `| head -N` included) is that repo's to gate.

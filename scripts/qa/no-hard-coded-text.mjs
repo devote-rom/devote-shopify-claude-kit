@@ -21,8 +21,9 @@
 //
 // Only text the build added fails. Each file is compared with live as last synced: the theme as it
 // was first pulled (the repo's first commit, or scripts/qa/hard-coded-text-baseline.json when it
-// exists), with each file a later Live Sync commit changed read from that commit
-// (scripts/live-synced.mjs). A string that file already had (as often as it had it) is inherited
+// exists), with each file a later Live Sync commit changed read from that commit, and each file the
+// newest Live Sync left as master had it read from that sync (scripts/live-synced.mjs). A string
+// that file already had (as often as it had it) is inherited
 // and passes. A new file has none.
 // If the first commit is not the theme as downloaded (the build started from a fresh theme added
 // later), record that commit instead, never the working copy:

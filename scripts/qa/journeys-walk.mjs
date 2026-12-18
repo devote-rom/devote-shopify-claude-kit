@@ -18,6 +18,8 @@
 //   happened on live                          FAIL
 //   no element found on either site           NOT FOUND: add it to design/journeys.json (selectors or skip)
 //   a page that would not load                NOT CHECKED
+//   a guest's homepage is the login page on live and on the preview: the store is login-only, guest
+//   journeys are NOT CHECKED (exit 3) and only the "customers" journeys run
 // NOT FOUND and NOT CHECKED exit 1 like a FAIL: they are never a pass. "nothing to check" (no sold
 // out variant, one page of products) is said and is not a failure. When the live site is not on
 // Shopify yet, the preview is judged on its own. A picture of the preview at every failed step
@@ -63,7 +65,8 @@
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyCookies, cookieHeader, onPasswordPage, servesShopify } from "./preview-session.mjs";
+import { applyCookies, cookieHeader, landedElsewhere, onPasswordPage, servesShopify } from "./preview-session.mjs";
+import { LOGIN_ONLY_EXIT, loginOnly, loginOnlyLine } from "./login-only.mjs";
 import { AUTH_COMMAND, catalogueNote, readCatalogue } from "./catalogue.mjs";
 import { deployTarget } from "../approval.mjs";
 import {
@@ -359,6 +362,31 @@ export function compareJourney(live, preview, { liveComparable = true } = {}) {
     else outcome = stepVerdict(l?.status, p.status, { liveComparable: liveOk });
     return { name, live: l?.status, preview: p?.status, outcome, detail: p?.detail || l?.detail || (p ? "" : "on live, not on the preview"), liveDetail: l?.detail, shot: p?.shot };
   });
+}
+
+/**
+ * Where a guest's homepage ended up on live and on the preview ({ live, preview }, URLs). The misses
+ * (one per site) when both are the store's login page, so the store is login-only; null otherwise.
+ */
+export function guestLoginGate(landed = {}) {
+  const missed = ["live", "preview"].map((target) => {
+    let reason = "";
+    try { reason = landedElsewhere(new URL("/", landed[target]).href, landed[target]); } catch {}
+    return { path: "/", target, reason: reason ? `${target}: ${reason}` : `${target}: the homepage opened` };
+  });
+  return loginOnly(missed) ? missed : null;
+}
+
+async function guestLanding(browser, base, target) {
+  const context = await browser.createBrowserContext();
+  try {
+    const page = await context.newPage();
+    await page.emulate({ ...VIEWPORTS.desktop, userAgent: (await browser.userAgent()).replace("HeadlessChrome", "Chrome") });
+    if (target === "preview") await applyCookies(page, base.toString());
+    await pacedGoto(page, withPreview("/", base), { waitUntil: "load", timeout: 60000 }).catch(() => {});
+    await page.waitForNetworkIdle({ idleTime: 500, timeout: 6000 }).catch(() => {});
+    return page.url();
+  } finally { await context.close().catch(() => {}); }
 }
 
 export function slugOf(s) {
@@ -1361,18 +1389,33 @@ async function main() {
   const previewBase = new URL(RAW), liveBase = new URL(LIVE);
   const tryJs = process.env.JOURNEYS_TRY_JS || "";
   if (tryJs) console.log("JOURNEYS_TRY_JS is set: the preview runs a planted script. This run proves the walk; it does not check the build.\n");
-  let data;
-  try { data = await storeData(liveBase, previewBase); } catch (e) { console.log(`NOT CHECKED: could not read the store's products (${e.message})`); process.exit(1); }
-  const liveComparable = data.liveIsShopify;
-  if (!liveComparable) console.log("The live site is not on Shopify yet: the preview is judged on its own.\n");
-
   const only = (process.env.JOURNEYS_ONLY || "").split(",").map((s) => s.trim()).filter(Boolean);
   const journeys = [
     ...Object.entries(BUILT_INS).map(([id, b]) => ({ id, ...b, submit: false })),
     ...cfg.journeys.map((j) => ({ ...j, id: null })),
   ].filter((j) => !only.length || only.includes(j.id) || only.includes(j.name));
   for (const [id, why] of Object.entries(cfg.skip)) console.log(`left out by design/journeys.json: ${BUILT_INS[id].name} (${why})`);
-  const todo = journeys.filter((j) => !(j.id && cfg.skip[j.id]));
+  let todo = journeys.filter((j) => !(j.id && cfg.skip[j.id]));
+  const customersRun = cfg.customers.length > 0 && (!only.length || only.includes("customers"));
+
+  let gate = null;
+  if (todo.length) {
+    const probe = await puppeteer.launch({ executablePath: chrome, headless: true, protocolTimeout: 120000 });
+    try {
+      gate = guestLoginGate({ live: await guestLanding(probe, liveBase, "live"), preview: await guestLanding(probe, previewBase, "preview") });
+    } finally { await probe.close().catch(() => {}); }
+  }
+  if (gate) {
+    console.log(loginOnlyLine("journeys", gate));
+    if (!customersRun) process.exit(LOGIN_ONLY_EXIT);
+    console.log("Only the logged-in customers' journeys run.\n");
+    todo = [];
+  }
+
+  let data;
+  try { data = await storeData(liveBase, previewBase); } catch (e) { console.log(`NOT CHECKED: could not read the store's products (${e.message})`); process.exit(1); }
+  const liveComparable = data.liveIsShopify;
+  if (!liveComparable) console.log("The live site is not on Shopify yet: the preview is judged on its own.\n");
 
   rmSync(OUT, { recursive: true, force: true }); mkdirSync(OUT, { recursive: true });
   const origins = [liveBase.origin, previewBase.origin];
@@ -1411,7 +1454,7 @@ async function main() {
     }
   }
   if (blockedAll.size) console.log(`\nForm sends blocked (no "submit": true): ${[...blockedAll].slice(0, 5).join(", ")}`);
-  if (cfg.customers.length && (!only.length || only.includes("customers"))) {
+  if (customersRun) {
     const c = await runCustomers({ puppeteer, chrome, cfg, liveBase, previewBase, data, tryJs, only, liveComparable });
     for (const k of Object.keys(count)) count[k] += c[k] || 0;
   }
@@ -1419,7 +1462,7 @@ async function main() {
   console.log(`\n${fails} FAIL, ${count["live-too"]} fail on live too, ${count.notfound} NOT FOUND, ${count.notchecked} not checked, ${count.none} with nothing to check, ${count.pass} ok.`);
   if (count.notfound) console.log("NOT FOUND is never a pass: give the theme's selector in design/journeys.json, or skip that journey there with the reason.");
   if (count["live-too"]) console.log("\"fails on live too\" is not a failure of this build, but the store has it: tell the person.");
-  process.exit(fails || count.notfound || count.notchecked ? 1 : 0);
+  process.exit(fails || count.notfound || count.notchecked ? 1 : gate ? LOGIN_ONLY_EXIT : 0);
 }
 
 if (isMain(import.meta.url)) main();
