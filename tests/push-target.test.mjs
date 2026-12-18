@@ -327,9 +327,16 @@ test("review: a program run before a later cd or git -C may have swapped the fol
 test("review: file:// URLs and backslash paths to the project's folder count as the project", () => {
   const f = fixture();
   const url = `file:///${fwd(f.project).replace(/^\//, "")}`;
-  for (const cmd of [`git push "${url}" HEAD:x`, `git push "${f.project.replace(/\//g, "\\")}" HEAD:x`]) {
+  const backslashed = `git push "${f.project.replace(/\//g, "\\")}" HEAD:x`;
+  const cmds = [`git push "${url}" HEAD:x`];
+  if (process.platform === "win32") cmds.push(backslashed);
+  for (const cmd of cmds) {
     const p = plan(cmd, f.project, f.other);
     assert.equal(p.qa.length, 1, `${cmd}: ${JSON.stringify(p)}`);
+  }
+  if (process.platform !== "win32") {
+    const p = plan(backslashed, f.project, f.other);
+    assert.deepEqual(qaDirs(p), [], `off Windows a backslash is part of a folder name, so git pushes to a folder that is not the project: ${JSON.stringify(p)}`);
   }
 });
 
