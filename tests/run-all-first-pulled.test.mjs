@@ -179,3 +179,125 @@ test("a merge commit titled Live Sync does not count as live", () => {
     assert.match(out, /sections\/side\.liquid:1:/);
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
+
+// A long-lived brand repo (Dec 2026): years of releases reached master through release merges, not
+// Live Sync commits. A fresh hotfix from master plus a Live Sync had no diff against live, yet four
+// guards failed on those files, because the Live Sync had not changed them (master already held
+// live's copies) and only files a Live Sync changed counted as live.
+function releasedRepo() {
+  const r = repoWith({ "sections/old.liquid": "<p>ok</p>\n", "sections/live-edit.liquid": "<p>v1</p>\n" });
+  const git = (...a) => execFileSync("git", a, { cwd: r.repo, env: GIT_ENV, stdio: "pipe" }).toString().trim();
+  git("branch", "-M", "master");
+  git("checkout", "-qb", "release/01-12-2026");
+  r.put("sections/released.liquid", BAD);
+  r.commit("feat: a section another task built");
+  git("checkout", "-q", "master");
+  git("merge", "--no-ff", "-qm", "Merge branch 'release/01-12-2026'", "release/01-12-2026");
+  git("checkout", "-qb", "hotfix/new-task");
+  return { ...r, git };
+}
+
+test("a file master got through a release merge, left alone by the Live Sync, is live's", () => {
+  const { repo, put, qa, commit } = releasedRepo();
+  try {
+    put("sections/live-edit.liquid", "<p>v2, edited in the admin</p>\n");
+    commit("Live Sync");
+    const synced = qa();
+    assert.match(synced, new RegExp(`ok   ${GUARD} \\(1 problem the theme already had at [0-9a-f]{7}, live as last synced`), synced);
+    put("sections/released.liquid", BAD + BAD);
+    put("sections/mine.liquid", BAD);
+    commit("feat: the task's own work");
+    const added = qa();
+    assert.match(added, new RegExp(`FAIL ${GUARD}`), added);
+    assert.match(added, /sections\/mine\.liquid:1:/);
+    assert.match(added, /sections\/released\.liquid:2:/);
+    assert.match(added, /\(1 more the theme already had at [0-9a-f]{7} are allowed\)/, added);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
+// The QA-round case on a real hotfix branch: the task's commits sit between master and the round's
+// Live Sync, which put them back after the pull. They are not on master, so they are not live's.
+test("on a hotfix branch, the task's commits before a QA round's Live Sync still fail", () => {
+  const { repo, put, qa, commit } = releasedRepo();
+  try {
+    put("sections/live-edit.liquid", "<p>v1.5</p>\n");
+    commit("Live Sync (round 1)");
+    put("sections/mine.liquid", BAD);
+    put("sections/old.liquid", "<p>ok</p>\n" + BAD);
+    commit("feat: round 1 work");
+    put("sections/live-edit.liquid", "<p>v2, edited in the admin</p>\n");
+    commit("Live Sync (round 2)");
+    const out = qa();
+    assert.match(out, new RegExp(`FAIL ${GUARD}`), out);
+    assert.match(out, /sections\/mine\.liquid:1:/);
+    assert.match(out, /sections\/old\.liquid:2:/);
+    assert.doesNotMatch(out, /sections\/released\.liquid:1:/);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
+// A release that has not been finished into master is not live yet, even when it is merged into the
+// hotfix before the Live Sync and the Live Sync leaves its files alone.
+test("an unfinished release merged into the hotfix before the Live Sync is not live's", () => {
+  const { repo, put, qa, commit, git } = releasedRepo();
+  try {
+    git("checkout", "-qb", "release/18-12-2026", "master");
+    put("sections/unreleased.liquid", BAD);
+    commit("feat: a task not released yet");
+    git("checkout", "-q", "hotfix/new-task");
+    git("merge", "--no-ff", "-qm", "Merge branch 'release/18-12-2026' into hotfix/new-task", "release/18-12-2026");
+    put("sections/live-edit.liquid", "<p>v2, edited in the admin</p>\n");
+    commit("Live Sync");
+    const out = qa();
+    assert.match(out, new RegExp(`FAIL ${GUARD}`), out);
+    assert.match(out, /sections\/unreleased\.liquid:1:/);
+    assert.doesNotMatch(out, /sections\/released\.liquid:1:/);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("with no master or main branch, only the files a Live Sync changed are live's", () => {
+  const { repo, put, qa, commit, git } = releasedRepo();
+  try {
+    git("branch", "-m", "master", "trunk");
+    put("sections/live-edit.liquid", "<p>v2, edited in the admin</p>\n");
+    commit("Live Sync");
+    const out = qa();
+    assert.match(out, new RegExp(`FAIL ${GUARD}`), out);
+    assert.match(out, /sections\/released\.liquid:1:/);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("with the work and its Live Sync on master itself, a file the sync left alone is still the task's", () => {
+  const { repo, put, qa, commit, git } = releasedRepo();
+  try {
+    git("checkout", "-q", "master");
+    put("sections/mine.liquid", BAD);
+    commit("feat: committed straight to master");
+    put("sections/live-edit.liquid", "<p>v2, edited in the admin</p>\n");
+    commit("Live Sync");
+    const out = qa();
+    assert.match(out, new RegExp(`FAIL ${GUARD}`), out);
+    assert.match(out, /sections\/mine\.liquid:1:/);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
+// A local master that lags the one the hotfix came from would make the newer release look like the
+// branch's own work; the nearest of the master refs is where the branch began.
+test("a stale local master does not hide where the branch began", () => {
+  const { repo, put, qa, commit, git } = releasedRepo();
+  try {
+    git("checkout", "-q", "master");
+    const stale = git("rev-parse", "HEAD");
+    git("checkout", "-qb", "release/10-12-2026");
+    put("sections/second.liquid", BAD);
+    commit("feat: a second released section");
+    git("checkout", "-q", "master");
+    git("merge", "--no-ff", "-qm", "Merge branch 'release/10-12-2026'", "release/10-12-2026");
+    git("update-ref", "refs/remotes/origin/master", "HEAD");
+    git("checkout", "-q", "-B", "hotfix/new-task");
+    git("update-ref", "refs/heads/master", stale);
+    put("sections/live-edit.liquid", "<p>v2, edited in the admin</p>\n");
+    commit("Live Sync");
+    const out = qa();
+    assert.match(out, new RegExp(`ok   ${GUARD} \\(2 problems the theme already had`), out);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});

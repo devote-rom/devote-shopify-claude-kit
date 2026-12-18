@@ -253,3 +253,45 @@ test("text a Live Sync brought in is live's and passes; the same text in the bra
     rmSync(repo, { recursive: true, force: true });
   }
 });
+
+// A long-lived brand repo (Dec 2026): another task's text reached master through a release merge years
+// ago. A fresh hotfix from master plus a Live Sync that left the file alone failed on it anyway.
+test("text master got through a release merge, left alone by the Live Sync, is live's; the hotfix's own text fails", () => {
+  const repo = mkdtempSync(join(tmpdir(), "hard-coded-release-merge-"));
+  try {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
+    const sh = (...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: repo, stdio: ["ignore", "pipe", "ignore"], env }).toString().trim();
+    const commit = (msg) => { sh("add", "-A", "--", "sections"); sh("commit", "-qm", msg); };
+    for (const d of ["sections", "scripts/qa"]) mkdirSync(join(repo, d), { recursive: true });
+    copyFileSync(GUARD, join(repo, "scripts", "qa", "no-hard-coded-text.mjs"));
+    const scripts = join(dirname(GUARD), "..");
+    for (const f of readdirSync(scripts)) if (f.endsWith(".mjs")) copyFileSync(join(scripts, f), join(repo, "scripts", f));
+    const put = (f, body) => writeFileSync(join(repo, "sections", f), body);
+    const run = () => spawnSync(process.execPath, [join(repo, "scripts", "qa", "no-hard-coded-text.mjs")], { encoding: "utf8", env });
+    put("old.liquid", "<p>{{ section.settings.x }}</p>\n");
+    sh("init", "-q");
+    commit("The live theme as it stood");
+    sh("branch", "-M", "master");
+    sh("checkout", "-qb", "release/01-12-2026");
+    put("exist.liquid", "<p>Feel alive</p>\n");
+    commit("feat: another task's section");
+    sh("checkout", "-q", "master");
+    sh("merge", "--no-ff", "-qm", "Merge branch 'release/01-12-2026'", "release/01-12-2026");
+    sh("checkout", "-qb", "hotfix/new-task");
+    put("old.liquid", "<p>{{ section.settings.y }}</p>\n");
+    commit("Live Sync");
+    let r = run();
+    assert.equal(r.status, 0, `text released through master passes (got: ${r.stdout})`);
+
+    put("exist.liquid", "<p>Feel alive</p>\n<p>Season two</p>\n");
+    put("mine.liquid", "<p>Feel alive</p>\n");
+    commit("feat: the task's own work");
+    r = run();
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /sections\/exist\.liquid:2: text "Season two"/);
+    assert.match(r.stdout, /sections\/mine\.liquid:1: text "Feel alive"/);
+    assert.doesNotMatch(r.stdout, /exist\.liquid:1:/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
