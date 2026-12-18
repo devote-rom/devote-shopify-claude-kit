@@ -169,6 +169,64 @@ function pushOf(cmd) {
   return shellVar ? { error: `${shellVar} set on the push` } : { git: g };
 }
 
+// Words that run the command after them, with options and arguments of their own in between (time -p,
+// timeout 60, xargs -I{}, sudo -E, Start-Process -FilePath). Behind one, the first git word is the git
+// that runs: a git word that is only an argument (sudo -u git push) is read as a push, which fails
+// toward checking.
+const RUNNERS = new Set(["time", "timeout", "nohup", "exec", "xargs", "env", "sudo", "doas", "command", "builtin", "nice",
+  "ionice", "stdbuf", "setsid", "chrt", "taskset", "unbuffer", "caffeinate", "watch", "flock", "start-process", "saps",
+  "start", "if", "then", "else", "elif", "while", "until", "do", "!"]);
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash", "fish", "pwsh", "powershell", "cmd", "eval", "iex",
+  "invoke-expression", "invoke-command", "icm", "start-job"]);
+const GIT_PUSH_TEXT = /(?:^|[\s;&|(`'"/\\])git(?:\.exe)?["']?\s(?:[^;&|\n]*\s)?push\b/i;
+const PUSH_WORD = /(?:^|[\s,])push(?:$|[\s,])/i;
+
+/** Whether git's words (git onward) run a push: the push subcommand, an alias for it, or a push behind options git cannot follow. */
+function gitRunsPush(words) {
+  const g = gitParts(words);
+  if (g.error) return words.some((w) => w.text !== null && PUSH_WORD.test(w.text));
+  const sub = (g.sub ?? "").toLowerCase();
+  if (sub === "push") return true;
+  return g.configs.some((c) => {
+    const m = c.match(/^alias\.([^=]+)=(.*)$/is);
+    return m && m[1].toLowerCase() === sub && (/\bpush\b/i.test(m[2]) || m[2].trimStart().startsWith("!"));
+  });
+}
+
+/** Whether one simple command runs git push, behind any keyword, wrapper, shell -c or path. */
+function runsGitPush(cmd) {
+  const words = cmd.words.filter((w) => !isAssignment(w));
+  let behindRunner = false;
+  for (let i = 0; i < words.length; i++) {
+    const name = programName(words[i])?.toLowerCase() ?? null;
+    if (name === "git") return gitRunsPush(words.slice(i));
+    if (name === null || SHELLS.has(name)) {
+      const rest = words.slice(i + 1);
+      if (GIT_PUSH_TEXT.test(rest.map((w) => w.lit).join(" "))) return true;
+      if (name === null && rest.some((w) => w.text !== null && PUSH_WORD.test(w.text))) return true;
+      if (!behindRunner) return false;
+      continue;
+    }
+    if (name === "command" && /^-[vV]$/.test(words[i + 1]?.text ?? "")) return false;
+    if (RUNNERS.has(name)) { behindRunner = true; continue; }
+    if (!behindRunner) return false;
+  }
+  return false;
+}
+
+/**
+ * How many git pushes the command runs, at any depth ($(...), subshells, groups, if and loop bodies)
+ * and behind any wrapper; null when the command cannot be read. Heredoc bodies and quoted words are
+ * data here, as the shell reads them; a body or string a shell runs is the caller's to read.
+ */
+export function pushesIn(command, { shell = "bash" } = {}) {
+  const parsed = parseShell(command, { powershell: shell === "powershell" });
+  if (parsed.error) return null;
+  let n = 0;
+  for (const cmd of allCommands(parsed.lists)) if (cmd.kind === "simple" && runsGitPush(cmd)) n++;
+  return n;
+}
+
 /** Why a step may have changed the folders a later cd or git -C names, or null for one that only reads. */
 function opaqueStep(cmd) {
   if (cmd.kind !== "simple") return null;
@@ -267,12 +325,29 @@ function cdTarget(words, here, shell) {
   return { dir, logical };
 }
 
+/** A push as locateSteps reads it: null, { why } when it runs but cannot be followed, or { info: git parts }. */
+function pushStep(cmd) {
+  const push = pushOf(cmd);
+  if (!push) return null;
+  return push.wrapped ? { why: `git run through ${push.wrapped}` } : push.error ? { why: push.error } : { info: push.git };
+}
+
 /**
  * Every push in the command, each with the folder it runs in ({ dir }) or why that is not known
  * ({ reason }), plus its git parts. Plain cds at the top level are followed; anything else that can
  * move the shell or the repo marks the pushes it can reach as not known.
  */
 export function locatePushes(command, { cwd, shell = "bash", expected = 0 } = {}) {
+  return locateSteps(command, { cwd, shell, expected, match: pushStep })
+    .map(({ info, ...p }) => (p.hazard ? p : { ...p, git: info }));
+}
+
+/**
+ * Every step match(cmd) picks out, with the folder it runs in ({ dir, info }) or why that is not
+ * known ({ reason }). match returns null for any other step, { why } for one that runs but cannot be
+ * followed, or { info }. Fewer found than expected pads the list with not-known entries.
+ */
+export function locateSteps(command, { cwd, shell = "bash", expected = 0, match } = {}) {
   const parsed = parseShell(command, { powershell: shell === "powershell" });
   const start = cwd ? realDir(cwd, null) : null;
   const pushes = [];
@@ -302,18 +377,17 @@ export function locatePushes(command, { cwd, shell = "bash", expected = 0 } = {}
       // Everything in a pipeline runs at once, and $(...) runs before its command: read all of it first.
       for (const cmd of pipe.cmds) {
         for (const inner of commandsIn(cmd)) {
-          if (inner !== cmd && pushOf(inner)) pushes.push({ seq, background, state: unknown("a push inside $(...), a subshell or a group") });
-          if (inner === cmd && (pushOf(cmd) || (single && followedCd(cmd, shell)))) continue;
+          if (inner !== cmd && match(inner)) pushes.push({ seq, background, state: unknown("a step inside $(...), a subshell or a group") });
+          if (inner === cmd && (match(cmd) || (single && followedCd(cmd, shell)))) continue;
           const h = stepHazard(inner);
           if (h) hazards.push({ seq, reason: h });
           opaque ??= opaqueStep(inner);
         }
       }
       for (const cmd of pipe.cmds) {
-        const push = pushOf(cmd);
-        if (push) {
-          const why = push.wrapped ? `git run through ${push.wrapped}` : push.error;
-          pushes.push({ seq, background, state: why ? unknown(why) : here, git: push.git, opaque });
+        const found = match(cmd);
+        if (found) {
+          pushes.push({ seq, background, state: found.why ? unknown(found.why) : here, info: found.info, opaque });
           continue;
         }
         if (single && followedCd(cmd, shell)) {
@@ -331,9 +405,9 @@ export function locatePushes(command, { cwd, shell = "bash", expected = 0 } = {}
 
   const located = pushes.map((p) => {
     const hazard = hazards.find((h) => h.seq <= p.seq || p.background);
-    return hazard ? { reason: hazard.reason, hazard: true } : { ...p.state, git: p.git, opaque: p.opaque };
+    return hazard ? { reason: hazard.reason, hazard: true } : { ...p.state, info: p.info, opaque: p.opaque };
   });
-  while (located.length < expected) located.push({ reason: "a push the gate could not find in the command" });
+  while (located.length < expected) located.push({ reason: "a step the gate could not find in the command" });
   return located;
 }
 

@@ -911,15 +911,18 @@ test("PowerShell hook: a publish, a live push, an approval or a check record is 
 });
 
 test("PowerShell hook: text in PowerShell quotes is data, as it is in bash", () => {
-  for (const command of [
-    "git commit -m 'never shopify theme push --live'",
-    "Select-String -Path DEVOTE-KIT.md -Pattern 'shopify theme publish'",
-    "shopify theme push --unpublished --json",
-  ]) {
-    const r = runGate("PowerShell", { command });
-    assert.equal(r.status, 0, r.stderr);
-    assert.doesNotMatch(r.stdout, /"deny"/, command);
-  }
+  const fx = gateFixture({ shopifyignore: true });
+  try {
+    for (const command of [
+      "git commit -m 'never shopify theme push --live'",
+      "Select-String -Path DEVOTE-KIT.md -Pattern 'shopify theme publish'",
+      "shopify theme push --unpublished --json",
+    ]) {
+      const r = fx.hook(command, { tool: "PowerShell" });
+      assert.equal(r.status, 0, r.stderr);
+      assert.doesNotMatch(r.stdout, /"deny"/, command);
+    }
+  } finally { fx.done(); }
 });
 
 test("PowerShell hook: $env:SKIP_QA='1' before a push skips a failing qa like the bash prefix", () => {
@@ -1071,4 +1074,212 @@ test("rule 1: the word cmd or powershell in prose does not make a heredoc body r
     "git commit -F - <<'EOT'\nuse cmd or powershell, never shopify theme publish\nEOT",
     'grep -rn "shopify theme publish" docs/ && echo cmd',
   ]) assert.equal(isPublish(cmd), false, cmd);
+});
+
+const GATE_FILES = ["qa/ship-gate.mjs", "dev-store.mjs", "platform.mjs", "push-target.mjs", "shell-parse.mjs"];
+/** A temp brand repo with its own copy of the gate, so a test never depends on this repo's .shopifyignore or qa. */
+function gateFixture({ qaFails = true, shopifyignore = false } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "gate-fixture-"));
+  gitRepo(root, "https://github.com/acme/theme.git");
+  const scripts = fileURLToPath(new URL("../scripts/", import.meta.url));
+  for (const f of GATE_FILES) cpSync(join(scripts, f), join(root, "scripts", f));
+  writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { qa: `node -e "process.exit(${qaFails ? 1 : 0})"` } }));
+  if (shopifyignore) writeFileSync(join(root, ".shopifyignore"), "config/settings_data.json\ntemplates/*.json\n");
+  const env = { ...GIT_ENV };
+  delete env.SKIP_QA;
+  const hook = (command, { tool = "Bash", cwd = root } = {}) => spawnSync(process.execPath, [join(root, "scripts", "qa", "ship-gate.mjs")], {
+    input: JSON.stringify({ cwd, tool_name: tool, tool_input: { command } }), env, encoding: "utf8",
+  });
+  return { root, hook, done: () => rmSync(root, { recursive: true, force: true }) };
+}
+const denied = (r) => {
+  assert.equal(r.status, 0, r.stderr);
+  return /"deny"/.test(r.stdout);
+};
+
+// 14 Dec 2026 adversarial review: none of these was read as a push, so rule 4 never ran for them.
+const MISSED_PUSHES = [
+  "if x; then git push; fi",
+  "(git push)",
+  "{ git push; }",
+  "time git push",
+  "exec git push",
+  "! git push",
+  "timeout 60 git push",
+  "nohup git push",
+  "xargs git push",
+  '"git" push',
+  "/usr/bin/git push",
+  "GIT push",
+  "git -c alias.pp=push pp",
+  'git commit -m "use <<EOF here"\ngit push',
+  "cat <<<\"EOF\"\ngit push",
+  'echo "$(git push)"',
+  "sh -c 'git push origin main'",
+  "while true; do git push; break; done",
+  "sudo -E git push",
+];
+
+test("rule 4: a push behind a keyword, wrapper, subshell, group, quote, path or alias is a push", () => {
+  for (const cmd of MISSED_PUSHES) assert.equal(isGitPush(cmd), true, cmd);
+  for (const cmd of ["Start-Process git push", "Start-Process -FilePath git -ArgumentList 'push origin main'", "saps git push"]) {
+    assert.equal(isGitPush(fromPowerShell(cmd), { shell: "powershell" }), true, cmd);
+  }
+});
+
+test("review: a << that bash does not read as a heredoc hides no later line", () => {
+  for (const first of ["echo $'\\'<<X'", "echo $((x<<y))", "(( n = x<<y ))", "let n=x<<y", 'echo $"a"<<X']) {
+    assert.equal(isPublish(`${first}\nshopify theme push --live`), true, first);
+    assert.equal(makesApproval(`${first}\nnpm run approve -- --by A`), true, first);
+  }
+  for (const cmd of ["cmd /c git push", "Start-Job { git push }", "Invoke-Command { git push origin main }"]) {
+    assert.equal(isGitPush(fromPowerShell(cmd), { shell: "powershell" }), true, cmd);
+  }
+});
+
+test("rule 4: git push named in text, or another git command, is not a push", () => {
+  for (const cmd of [
+    "git stash push -m wip",
+    "echo git push",
+    'grep -n "git push" DEVOTE-KIT.md',
+    "command -v git push",
+    "git log --grep push",
+    'git commit -m "docs: git push runs qa first"',
+    "cat >> notes.md <<'EOF'\nRun `git push` from the repo, not through `sh -c` or env.\ngit push origin main\nEOF",
+    'git commit -m "use <<EOF here"',
+  ]) assert.equal(isGitPush(cmd), false, cmd);
+});
+
+// 18 Dec 2026: a heredoc commit message before the push, in a kit worktree, ran the session repo's qa.
+test("rule 4: a heredoc commit before the push keeps the leading cd into another repo", () => {
+  const { root, other } = twoRepos();
+  for (const cmd of [
+    `cd "${fwd(other)}" && git commit -F - <<'EOF' && git push origin fix/x\nfix: thing\n\nbody\nEOF`,
+    `cd "${fwd(other)}" && git add -A && git commit -F - <<'EOF'\nfix: thing\nEOF\ngit push origin fix/x`,
+    `cd "${fwd(other)}" && git commit -q -m "$(cat <<'EOF'\nfix: thing\nEOF\n)" && git push -u origin fix/x`,
+  ]) assert.equal(outside(cmd, { root, cwd: root }), true, cmd);
+  assert.equal(outside(`cd "${fwd(root)}" && git commit -F - <<'EOF' && git push\nmsg\nEOF`, { root, cwd: other }), false);
+});
+
+test("rule 4 hook: the newly read spellings run qa, and text about a push does not", () => {
+  const fx = gateFixture({ qaFails: true });
+  try {
+    for (const cmd of ["(git push)", "timeout 60 git push", "nohup git push origin main", 'git commit -m "use <<EOF here"\ngit push']) {
+      const r = fx.hook(cmd);
+      assert.equal(denied(r), true, cmd);
+      assert.match(r.stdout, /Push blocked/, cmd);
+    }
+    const note = "cat >> kit-bugs.md <<'EOF'\n- a push from another repo ran this repo's qa (bash, env)\ngit push origin main\nEOF";
+    assert.equal(denied(fx.hook(note)), false, note);
+  } finally { fx.done(); }
+});
+
+test("rules 1 and 2 hook: quoted text and heredoc bodies are data with or without a .shopifyignore", () => {
+  const bare = gateFixture({ shopifyignore: false });
+  const ignored = gateFixture({ shopifyignore: true });
+  try {
+    for (const [tool, command] of [
+      ["Bash", "git commit -m 'never shopify theme push --live'"],
+      ["Bash", 'git log --oneline --grep "shopify theme push"'],
+      ["Bash", "cat >> kit-bugs.md <<'EOF'\n- in bash the gate blocked `shopify theme push --live` and 'shopify theme push --unpublished'\nEOF"],
+      ["PowerShell", "git commit -m 'never shopify theme push --live'"],
+      ["PowerShell", "Select-String -Path DEVOTE-KIT.md -Pattern 'shopify theme publish'"],
+    ]) assert.equal(denied(bare.hook(command, { tool })), false, `${tool}: ${command}`);
+    for (const [tool, command] of [
+      ["Bash", "shopify theme push --unpublished --json"],
+      ["PowerShell", "shopify theme push --unpublished --json"],
+      ["Bash", "git commit -m 'x' && shopify theme push --unpublished"],
+    ]) {
+      const r = bare.hook(command, { tool });
+      assert.equal(denied(r), true, `${tool}: ${command}`);
+      assert.match(r.stdout, /settings_data\.json/, command);
+      assert.equal(denied(ignored.hook(command, { tool })), false, `with .shopifyignore, ${tool}: ${command}`);
+    }
+    for (const command of [
+      "bash <<'EOF'\nshopify theme push --live\nEOF",
+      "cat <<'EOF' | sh\nshopify theme push --live\nEOF",
+      "cat >> notes.md <<'EOF'\nin bash\nEOF\nshopify theme push --live",
+    ]) assert.equal(denied(ignored.hook(command)), true, command);
+  } finally { bare.done(); ignored.done(); }
+});
+
+test("rule 1: a read-only curl of a preview, and an echo of ---live, are not a publish", () => {
+  // 15 Dec 2026: this was denied as a publish; the `echo ---live` step matched --live.
+  const seen = 'cd /tmp/scratch && UA="Mozilla/5.0"; curl -s -A "$UA" -c cj.txt -b cj.txt -L "https://dealers.example.com/account/login?preview_theme_id=186381631657" -o prev.html -w "%{http_code} %{url_effective}\\n"; curl -s -A "$UA" -L "https://dealers.example.com/account/login" -o live.html -w "%{http_code}\\n"; grep -o "Liquid error[^<\\"]*" prev.html | sort | uniq -c; echo ---live; grep -o "Liquid error[^<\\"]*" live.html | sort | uniq -c';
+  for (const cmd of [seen, 'curl -L "https://shop.example.com/?preview_theme_id=1" -o p.html', "echo ---live", "echo --live-notes.md"]) {
+    assert.equal(isPublish(cmd), false, cmd);
+  }
+  for (const cmd of [
+    "shopify theme push -l",
+    "shopify theme push --live",
+    "shopify theme push --live=true",
+    'npx shopify theme push "--allow-live"',
+    "F=--live; shopify theme push $F",
+    'curl -L "https://shop.example.com/?preview_theme_id=1"; shopify theme push -l',
+  ]) assert.equal(isPublish(cmd), true, cmd);
+});
+
+test("rule 5: looking at whether the approval file exists makes no approval", () => {
+  for (const cmd of [
+    "ls -la .release-approval.json; cat .release-approval.json",
+    "test -f .release-approval.json && cat .release-approval.json",
+    "[ -f .release-approval.json ] && echo approved",
+    "stat .release-approval.json",
+  ]) assert.equal(makesApproval(cmd), false, cmd);
+  for (const cmd of ["Test-Path .release-approval.json", "Get-Item .release-approval.json", "Get-ChildItem .release-approval.json"]) {
+    assert.equal(makesApproval(fromPowerShell(cmd)), false, cmd);
+  }
+  for (const cmd of [
+    "ls > .release-approval.json",
+    "ls x | tee .release-approval.json",
+    "test -f x || cp /tmp/a .release-approval.json",
+    "touch .release-approval.json",
+    "stat x; node scripts/approve.mjs --by A",
+    "ls $(node scripts/approve.mjs --by A)",
+    "test -f .release-approval.json || npm run approve -- --by A",
+  ]) assert.equal(makesApproval(cmd), true, cmd);
+  assert.equal(denied(runGate("Bash", { command: "ls -la .release-approval.json; cat .release-approval.json" })), false);
+  assert.equal(denied(runGate("Write", { file_path: ".release-approval.json", content: "{}" })), true);
+  assert.equal(denied(runGate("Bash", { command: 'npm run approve -- --by "A"' })), true);
+});
+
+test("live pull hook: the clean-tree check reads the folder the pull writes into", () => {
+  const fx = gateFixture();
+  const main = fx.root;
+  const wt = `${main}-wt`;
+  try {
+    mkdirSync(join(main, "config"), { recursive: true });
+    writeFileSync(join(main, "config", "settings_data.json"), "{}\n");
+    git(main, "add", "config/settings_data.json");
+    git(main, "commit", "-q", "-m", "theme");
+    git(main, "worktree", "add", "-q", wt, "-b", "wt");
+    writeFileSync(join(main, "config", "settings_data.json"), '{"dirty":true}\n');
+    const pullInto = `cd "${fwd(wt)}" && shopify theme pull --store acme --live --path .`;
+    assert.equal(denied(fx.hook(pullInto)), false, "clean target worktree, dirty session folder");
+    assert.equal(denied(fx.hook(`shopify theme pull --store acme --live --path "${fwd(wt)}"`)), false, "--path to the clean worktree");
+    assert.equal(denied(fx.hook(`shopify theme pull --store acme --live --path "${fwd(`${main}-new`)}"`)), false, "a new folder");
+    const here = fx.hook("shopify theme pull --store acme --live");
+    assert.equal(denied(here), true, "dirty session folder");
+    assert.match(here.stdout, /settings_data\.json/);
+    assert.equal(denied(fx.hook(`cd "${fwd(wt)}" && shopify theme pull --store acme --live --path "${fwd(main)}"`)), true, "--path back into the dirty folder");
+    const unknownDir = fx.hook('cd "$THEME" && shopify theme pull --store acme --live');
+    assert.equal(denied(unknownDir), true, "folder from a variable");
+    assert.match(unknownDir.stdout, /could not tell which folder/);
+    assert.equal(denied(fx.hook(`shopify theme pull --theme 1 --path "${fwd(wt)}"; env shopify theme pull --store acme --live`)), true, "a wrapped live pull beside a plain pull");
+    for (const path of ["~/dirty-repo", "--path=~/dirty-repo"]) {
+      const cmd = `cd "${fwd(wt)}" && shopify theme pull --store acme --live ${path.startsWith("--") ? path : `--path ${path}`}`;
+      assert.equal(denied(fx.hook(cmd)), true, cmd);
+    }
+    assert.equal(denied(fx.hook(`export SHOPIFY_FLAG_PATH="${fwd(main)}"; cd "${fwd(wt)}" && shopify theme pull --store acme --live`)), true, "SHOPIFY_FLAG_PATH exported first");
+    writeFileSync(join(wt, "config", "settings_data.json"), '{"wt":true}\n');
+    assert.equal(denied(fx.hook(pullInto)), true, "dirty target worktree");
+    mkdirSync(`${main}-plain`);
+    assert.equal(denied(fx.hook(`shopify theme pull --store acme --live --path "${fwd(`${main}-plain`)}"`)), false, "an empty folder outside git");
+    mkdirSync(join(`${main}-plain`, "sections"));
+    assert.equal(denied(fx.hook(`shopify theme pull --store acme --live --path "${fwd(`${main}-plain`)}"`)), true, "theme files outside git");
+  } finally {
+    rmSync(`${main}-plain`, { recursive: true, force: true });
+    rmSync(wt, { recursive: true, force: true });
+    fx.done();
+  }
 });

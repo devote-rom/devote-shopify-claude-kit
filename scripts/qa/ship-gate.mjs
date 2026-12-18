@@ -54,7 +54,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { checkStore, storesInCommand } from "../dev-store.mjs";
 import { isMain } from "../platform.mjs";
-import { pushPlan } from "../push-target.mjs";
+import { locateSteps, pushesIn, pushPlan, realDir } from "../push-target.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -66,7 +66,9 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 // A "!" in front is a git alias running a shell command (alias.x=!shopify theme publish).
 // A path in front (./node_modules/.bin/shopify, C:/.../shopify.cmd) still runs the CLI.
 const CLI = String.raw`(?:^|[;&|\x60({!/]|\s)(?:npx\s+|pnpm\s+dlx\s+|bunx\s+|yarn\s+)?shopify(?:\.(?:cmd|exe|ps1))?\s+theme\s+`;
-const PUBLISH = new RegExp(CLI + String.raw`(?:publish|delete)\b|--live\b|--allow-live\b`);
+// --live and --allow-live count anywhere (F=--live; shopify theme push $F), but only as a whole word:
+// `echo ---live` printing a heading is not the flag (15 Dec 2026: a curl and grep were refused as a publish).
+const PUBLISH = new RegExp(CLI + String.raw`(?:publish|delete)\b|(?<![\w-])--(?:allow-)?live(?![\w-])`);
 // The short and less obvious spellings, which until 1.10.0 went through: push -l (--live),
 // -a (--allow-live) and -p or --publish (publishes the theme it pushed), dev -a, and pull -l.
 // Any single-dash flag group holding one of those letters counts, which fails toward blocking.
@@ -122,14 +124,30 @@ export function withoutQuotedText(command) {
 }
 
 // Quotes and heredoc bodies are dropped only when no shell is invoked: a shell runs what they hold.
-const pushText = (command) => (SHELL_INVOKED.test(command) ? command : withoutQuotedText(withoutHeredocBodies(command)));
+const pushText = (command) => (shellInvoked(command) ? command : withoutQuotedText(withoutHeredocBodies(command)));
 
 function pushSteps(command) {
   return steps(pushText(command)).map((s) => s.match(PUSH_STEP)).filter(Boolean);
 }
 
-export function isGitPush(command) {
-  return pushSteps(command).length > 0;
+// When the command cannot be parsed, git and push anywhere in what runs make it a push.
+const LOOSE_PUSH = /\bgit\b[^]*\bpush\b/i;
+
+/**
+ * How many pushes the command runs. The parser (scripts/push-target.mjs pushesIn) finds a push at any
+ * depth and behind any wrapper; the step regex is a second opinion, and the larger count wins. Until
+ * Dec 2026 only the regex decided, and a push in an if, a subshell, behind time, timeout or nohup, or
+ * spelled "git" or /usr/bin/git, was not a push at all, so rule 4 never ran for it.
+ */
+export function pushCount(command, { shell = "bash" } = {}) {
+  const regex = pushSteps(command).length;
+  const parsed = pushesIn(command, { shell });
+  if (parsed === null) return Math.max(regex, LOOSE_PUSH.test(pushText(command)) ? 1 : 0);
+  return Math.max(regex, parsed);
+}
+
+export function isGitPush(command, { shell = "bash" } = {}) {
+  return pushCount(command, { shell }) > 0;
 }
 
 const EXPORTS_SKIP_QA = /^\s*export\s+SKIP_QA=1\s*$/;
@@ -153,7 +171,7 @@ const exportsSkipQa = (parts, i) =>
  */
 export function skipsQa(command) {
   const parts = stepsAndBreaks(pushText(command));
-  const readsExports = !SHELL_INVOKED.test(command);
+  const readsExports = !shellInvoked(command);
   let exported = false;
   let onlyAlongAnd = false;
   let pushes = 0;
@@ -210,7 +228,7 @@ const MERGES_STDERR = /(?<!\\)\s2>&1\s*$/;
  * it. Kept for callers of the old name; pushPlan (scripts/push-target.mjs) says which qa runs where.
  */
 export function pushesOutsideRoot(command, { root = ROOT, cwd, env = process.env, shell } = {}) {
-  const { pushes } = pushPlan(command, { root, cwd, env, shell, expected: pushSteps(command).length });
+  const { pushes } = pushPlan(command, { root, cwd, env, shell, expected: pushCount(command, { shell: shell === "powershell" ? "powershell" : "bash" }) });
   return pushes.length > 0 && pushes.every((p) => p.kind === "other" || p.kind === "kit");
 }
 
@@ -219,7 +237,10 @@ export function pushesOutsideRoot(command, { root = ROOT, cwd, env = process.env
 // reading the whole string.
 // PowerShell's own (iex, a nested powershell -c, cmd /c) count only where a command starts, so the
 // words in prose do not.
-const SHELL_INVOKED = /(?:^|[;&|`(]|\s)(?:sh|bash|zsh|dash|ksh|eval|xargs|env)(?:\s|$)|(?:^|[;&|({]\s*)(?:iex|invoke-expression|start-job|(?:pwsh|powershell)(?:\.exe)?\s+-|cmd(?:\.exe)?\s+\/{1,2}[ck])/;
+const SHELL_INVOKED = /(?:^|[;&|`(/]|\s)(?:sh|bash|zsh|dash|ksh|eval|xargs|env)(?:\s|$)|(?:^|[;&|({]\s*)(?:iex|invoke-expression|start-job|(?:pwsh|powershell)(?:\.exe)?\s+-|cmd(?:\.exe)?\s+\/{1,2}[ck])/;
+// Read outside heredoc bodies: a body is stdin to the program that opens it, so a shell named in its prose
+// runs nothing (Dec 2026: a note quoting a push, with the word env in it, was denied as that push).
+const shellInvoked = (command) => SHELL_INVOKED.test(withoutHeredocBodies(command));
 
 /**
  * Drop heredoc bodies from a command.
@@ -230,28 +251,54 @@ const SHELL_INVOKED = /(?:^|[;&|`(]|\s)(?:sh|bash|zsh|dash|ksh|eval|xargs|env)(?
  * were a publish.
  *
  * Only used when no shell is being invoked: a shell fed a heredoc really does
- * execute that body, so those stay checked in full. Where a line opens more than
- * one heredoc only the first terminator is tracked, so the later body survives
- * into the tested string. That fails toward blocking, which is the right way to
- * be wrong.
+ * execute that body, so those stay checked in full. A << inside quotes, or the
+ * here-string <<<, opens no heredoc: until Dec 2026 `git commit -m "use <<EOF"`
+ * dropped every later line, a push included. Several heredocs on one line are
+ * read in order, as bash reads them.
  */
 export function withoutHeredocBodies(command) {
   const kept = [];
-  let terminator = null;
+  const terminators = [];
+  let quote = null;
   for (const line of command.split("\n")) {
-    if (terminator !== null) {
-      if (line.trim() === terminator) terminator = null;
+    if (terminators.length) {
+      if (line.trim() === terminators[0]) terminators.shift();
       continue;
     }
     kept.push(line);
-    const opener = line.match(/<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_-]*)\1/);
-    if (opener) terminator = opener[2];
+    quote = heredocOpeners(line, quote, terminators);
   }
   return kept.join("\n");
 }
 
+/** Push each heredoc delimiter a line opens outside quotes onto terminators; returns the quote still open at its end. */
+function heredocOpeners(line, quote, terminators) {
+  // $'...' and $"..." quote differently, and << is a shift inside $((...)), ((...)) and let: on such a
+  // line no heredoc is opened, so nothing after it is dropped.
+  const opens = !/\$['"]|\(\(|(?:^|[\s;&|(])let\s/.test(line);
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote) {
+      if (c === "\\" && quote === '"') i++;
+      else if (c === quote) quote = null;
+      continue;
+    }
+    if (c === "\\") { i++; continue; }
+    if (c === "'" || c === '"') { quote = c; continue; }
+    if (c === "#" && (i === 0 || /\s/.test(line[i - 1]))) break;
+    if (line.startsWith("<<<", i)) { i += 2; continue; }
+    if (!line.startsWith("<<", i)) continue;
+    const opener = line.slice(i).match(/^<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_-]*)\1/);
+    if (opener && opens) {
+      terminators.push(opener[2]);
+      i += opener[0].length - 1;
+    }
+  }
+  return quote;
+}
+
 export function executablePart(command) {
-  return SHELL_INVOKED.test(command) ? command : withoutHeredocBodies(command);
+  return shellInvoked(command) ? command : withoutHeredocBodies(command);
 }
 
 // PowerShell cmdlets (and their aliases) that write a file, as the bash program the rules know.
@@ -383,12 +430,70 @@ const THEME_FOLDERS = ["sections", "snippets", "blocks", "layout", "assets", "co
  * @returns {{ files: string[], error?: string }}
  */
 export function themeFoldersDirty({ root = ROOT, status } = {}) {
+  if (!status && !existsSync(root)) return { files: [] }; // the pull creates the folder: nothing in it to lose
   try {
     const out = status ? status() : execSync(`git status --porcelain -- ${THEME_FOLDERS.join(" ")}`, { cwd: root, encoding: "utf8", stdio: "pipe" });
     return { files: out.split("\n").filter((l) => l.trim()).map((l) => l.slice(3)) };
   } catch (e) {
+    // Outside git there is no uncommitted work to compare; only a folder with no theme files is safe then.
+    if (!status && /not a git repository/i.test(`${e.stderr ?? ""}${e.message}`) && !THEME_FOLDERS.some((f) => existsSync(join(root, f)))) return { files: [] };
     return { files: [], error: String(e.message).split("\n")[0] };
   }
+}
+
+const SHOPIFY_RUNNER = { npx: 1, bunx: 1, yarn: 1, pnpm: 2 };
+const commandName = (t) => (t === null || t === undefined ? null : t.replace(/\\/g, "/").split("/").pop().replace(/\.(?:cmd|exe|ps1|bat)$/i, "").toLowerCase());
+
+/** A shopify theme pull for locateSteps: { info: its arguments } or { why }, else null. */
+function themePullStep(cmd) {
+  if (cmd.kind !== "simple") return null;
+  const assigns = cmd.words.filter((w) => /^[A-Za-z_]\w*\+?=/.test(w.raw));
+  const words = cmd.words.slice(assigns.length);
+  const first = commandName(words[0]?.text);
+  const at = first === "pnpm" ? (words[1]?.text === "dlx" ? 2 : -1) : SHOPIFY_RUNNER[first] ?? 0;
+  if (at < 0 || commandName(words[at]?.text) !== "shopify" || words[at + 1]?.text !== "theme" || words[at + 2]?.text !== "pull") return null;
+  return { info: words.slice(at + 3) };
+}
+
+/** The folder a pull writes into, from the folder it runs in and its --path: { dir }, { dir: null } for a new folder, or { reason }. */
+function pullFolder(here, args) {
+  let path = null;
+  for (let i = 0; i < args.length; i++) {
+    const t = args[i].text;
+    if (t === null) return { reason: "an argument known only at run time" };
+    let raw;
+    if (t === "--path") { raw = args[++i]?.raw; path = args[i]?.text ?? null; }
+    else if (t.startsWith("--path=")) { raw = args[i].raw.slice("--path=".length); path = t.slice("--path=".length); }
+    else continue;
+    if (path === null || path === "") return { reason: "--path with no folder, or one known only at run time" };
+    if (/^["']?~/.test(raw ?? "")) return { reason: "--path under ~, which the shell and the CLI may read differently" };
+  }
+  const usesEnvironment = args.some((w) => /^(?:--environment(?:=|$)|-[a-zA-Z]*e$)/.test(w.text));
+  if (usesEnvironment && /^\s*path\s*=/m.test(readIfThere(join(here, "shopify.theme.toml")))) {
+    return { reason: "--environment, whose shopify.theme.toml sets a path" };
+  }
+  if (path === null) return { dir: here };
+  return { dir: realDir(path, here) };
+}
+const readIfThere = (file) => { try { return readFileSync(file, "utf8"); } catch { return ""; } };
+
+/**
+ * The folders the pulls in a command write into (a live pull's command, so every pull in it), followed from the hook's folder through cd and
+ * each pull's --path (17 Dec 2026: a pull into a clean second worktree was refused for uncommitted
+ * files in the session's own folder). { dirs } with null for a folder the pull creates, or { reason }.
+ */
+export function livePullDirs(command, { cwd, root = ROOT, shell = "bash" } = {}) {
+  if (/SHOPIFY_FLAG_PATH/i.test(command) || process.env.SHOPIFY_FLAG_PATH) return { reason: "SHOPIFY_FLAG_PATH sets the folder" };
+  const expected = steps(rule1Text(command)).filter((s) => THEME_PULL.test(s)).length;
+  const located = locateSteps(command, { cwd: cwd ?? root, shell, expected, match: themePullStep });
+  const dirs = [];
+  for (const p of located) {
+    if (p.reason || !p.dir) return { reason: p.reason ?? "the folder it runs in is not known" };
+    const target = pullFolder(p.dir, p.info ?? []);
+    if (target.reason) return { reason: target.reason };
+    dirs.push(target.dir);
+  }
+  return dirs.length ? { dirs } : { reason: "no pull could be found in the command" };
 }
 
 const THEME_DELETE = new RegExp(CLI + String.raw`delete\b`);
@@ -420,12 +525,22 @@ export function publishVerdict(command, { check = checkStore, root = ROOT } = {}
 }
 
 /**
+ * The command as rule 2 reads it: heredoc bodies dropped unless a shell runs them, and quoted text
+ * dropped when the command only reads text. Until Dec 2026 a commit message quoting a theme push was
+ * denied as one in any repo without a .shopifyignore.
+ */
+function rule2Text(command) {
+  const cmd = joinContinuations(executablePart(command));
+  return readsTextOnly(cmd) ?? cmd;
+}
+
+/**
  * Whether a command pushes editor-owned JSON directly: a theme push that names such files in
  * --only, or pushes a different folder with --path.
  * @param {string} cmd
  */
 export function pushesEditorFilesDirectly(cmd) {
-  const body = withoutHeredocBodies(cmd);
+  const body = rule2Text(cmd);
   if (!/\bshopify\s+theme\s+push\b/.test(body)) return false;
   if (/--path(=|\s)/.test(body)) return true;
   return /--only(=|\s+)['"]?(templates\/[^\s'"]*\.json|config\/settings_data\.json|sections\/[^\s'"]*\.json)/.test(body);
@@ -443,7 +558,7 @@ export function pushesEditorFilesDirectly(cmd) {
  * back) and is allowed. A bare theme push is the accident.
  */
 export function pushesMerchantFiles(command, { root = ROOT } = {}) {
-  const cmd = executablePart(command);
+  const cmd = rule2Text(command);
   if (!THEME_PUSH.test(cmd)) return false;
 
   const only = [...cmd.matchAll(/--only[= ]+((?:[^\s;&|]+\s*)+)/g)].map((m) => m[1]).join(" ");
@@ -578,10 +693,10 @@ const APPROVE = /(?:npm\s+run\s+approve\b|scripts\/approve\.mjs|release-approval
 const GIT_READ_OR_STAGE = new RegExp(String.raw`^\s*git\s+(?:(?:-C\s+` + OPT_VALUE + String.raw`|--no-pager)\s+)*(?:add|commit|diff|show|log|status|blame)\b`);
 const RUNS_A_PROGRAM = /alias\.|pager|--exec|GIT_CONFIG|GIT_EXEC_PATH|(?:^|[\s;&|(`])git\s(?:[^;&|\n]*\s)?config(?:\s|$)/i;
 // A step that only reads and prints makes no approval either (Dec 2026: `grep -n codeHash
-// scripts/approve.mjs` was denied). sed only in its print form, -n with line numbers, because its w
+// scripts/approve.mjs` was denied; 15 Dec, `ls -la .release-approval.json` too). sed only in its print form, -n with line numbers, because its w
 // and e commands write and run; rg not with --pre, which runs a program. PowerShell's own readers too.
 // The sed form is the whole step: a second script (-e), a script file (-f) or -i after it writes or runs.
-const READER = String.raw`(?:cat|head|tail|wc|diff|grep|egrep|fgrep|type|get-content|gc|select-string|sls)(?:\s|$)|rg\s(?![^]*--pre\b)|sed\s+-n\s+(['"]?)[\d,$]+p\1(?:\s+[^\s;{}-][^\s;{}]*)*\s*$`;
+const READER = String.raw`(?:cat|head|tail|wc|diff|grep|egrep|fgrep|type|get-content|gc|select-string|sls|ls|dir|stat|test|\[|test-path|get-item|gi|get-childitem|gci)(?:\s|$)|rg\s(?![^]*--pre\b)|sed\s+-n\s+(['"]?)[\d,$]+p\1(?:\s+[^\s;{}-][^\s;{}]*)*\s*$`;
 const READ_ONLY = new RegExp(String.raw`^\s*(?:${READER})`);
 // What a reader may pipe into: other readers and filters that only print. Not sort: -o writes and
 // --compress-program runs a program.
@@ -599,9 +714,9 @@ const STDERR_ONLY = /(^|\s)2>(?:&1|\/dev\/null|\$null)(?=\s|$|[;&|])/g;
 
 export function makesApproval(command) {
   const cmd = executablePart(command).replace(STDERR_ONLY, "$1");
-  const scanned = (SHELL_INVOKED.test(command) ? cmd : withoutQuotedText(cmd)).replace(/--no-pager\b/g, "");
+  const scanned = (shellInvoked(command) ? cmd : withoutQuotedText(cmd)).replace(/--no-pager\b/g, "");
   const tainted = RUNS_A_PROGRAM.test(scanned);
-  const outputRuns = SHELL_INVOKED.test(command) || RUNS_OUTPUT.test(cmd);
+  const outputRuns = shellInvoked(command) || RUNS_OUTPUT.test(cmd);
   const parts = stepsAndBreaks(cmd);
   const gitExempt = (s) => !tainted && GIT_READ_OR_STAGE.test(s) && !/>|--output\b/.test(s) && !RUNS_A_PROGRAM.test(s.replace(/--no-pager\b/g, ""));
   const readExempt = (s, i) => !outputRuns && READ_ONLY.test(s) && runsNothing(s) && pipesOnlyIntoReaders(parts, i);
@@ -714,18 +829,26 @@ function main() {
   // push on a development store. The live theme changes through npm run release, after a person's
   // approval (rule 5).
   if (isPublish(command) && isLivePullOnly(command)) {
-    // Reading live is allowed, but it writes live's files into the repo, so only over a clean tree.
-    const dirty = themeFoldersDirty();
-    if (dirty.error) deny(
-      `Live pull blocked: could not read git status (${dirty.error}), so it is not known whether ` +
-      "the pull would write over uncommitted work. Commit or stash, then pull again."
+    // Reading live is allowed, but it writes live's files into the folder it pulls into, so only over a clean tree.
+    const target = livePullDirs(command, { cwd, shell: isPowerShell ? "powershell" : "bash" });
+    if (target.reason) deny(
+      `Live pull blocked: could not tell which folder the pull writes into (${target.reason}), so it is not ` +
+      "known whether it would write over uncommitted work. Run it on its own, from the folder it pulls into " +
+      "(cd <folder> && shopify theme pull ... --live), or with --path <folder>."
     );
-    if (dirty.files.length) deny(
-      "Live pull blocked: the theme folders have uncommitted changes the pull would write over:\n  " +
-      dirty.files.slice(0, 15).join("\n  ") + (dirty.files.length > 15 ? `\n  and ${dirty.files.length - 15} more` : "") +
-      "\n\nStash them first (git stash), pull, then git stash pop and merge. Or commit them. " +
-      "Pushing to live, publishing and deleting stay blocked."
-    );
+    for (const dir of target.dirs.filter(Boolean)) {
+      const dirty = themeFoldersDirty({ root: dir });
+      if (dirty.error) deny(
+        `Live pull blocked: could not read git status in ${dir} (${dirty.error}), so it is not known whether ` +
+        "the pull would write over uncommitted work. Commit or stash, then pull again."
+      );
+      if (dirty.files.length) deny(
+        `Live pull blocked: the theme folders in ${dir} have uncommitted changes the pull would write over:\n  ` +
+        dirty.files.slice(0, 15).join("\n  ") + (dirty.files.length > 15 ? `\n  and ${dirty.files.length - 15} more` : "") +
+        "\n\nStash them first (git stash), pull, then git stash pop and merge. Or commit them. " +
+        "Pushing to live, publishing and deleting stay blocked."
+      );
+    }
     // clean: carry on to the rules below (a push in the same command is still checked)
   } else if (isPublish(command)) {
     // Allowed on a development store, and the rules below (merchant files, QA) still apply.
@@ -821,7 +944,8 @@ function main() {
   }
 
   // Rule 4: pushes must be green
-  if (!isGitPush(command)) {
+  const shell = isPowerShell ? "powershell" : "bash";
+  if (!isGitPush(command, { shell })) {
     if (startsThemeDev(command)) {
       process.stdout.write(JSON.stringify({ systemMessage: THEME_DEV_NOTE }));
       process.exit(0);
@@ -832,7 +956,7 @@ function main() {
   // any error working out the repo runs this project's qa instead.
   let plan;
   try {
-    plan = pushPlan(command, { root: ROOT, cwd, shell: isPowerShell ? "powershell" : "bash", expected: pushSteps(command).length });
+    plan = pushPlan(command, { root: ROOT, cwd, shell, expected: pushCount(command, { shell }) });
   } catch (e) {
     plan = { pushes: [], qa: [{ dir: ROOT, why: `could not tell which repo the push runs in: the gate failed (${String(e?.message ?? e).split("\n")[0]})` }] };
   }
