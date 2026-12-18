@@ -28,7 +28,7 @@ import { join } from "node:path";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { landedElsewhere } from "./preview-session.mjs";
+import { landedElsewhere, liveCookie } from "./preview-session.mjs";
 import { LOGIN_ONLY_EXIT, loginOnly, loginOnlyLine } from "./login-only.mjs";
 import { speedPages } from "./page-list.mjs";
 import { execCli, isMain } from "../platform.mjs";
@@ -113,9 +113,11 @@ const MOBILE_FLOOR = 80;
 // A store that has not launched (deploy.mjs sets PRELAUNCH and PREVIEW_COOKIE): LIVE is the
 // client's old site, not a Shopify theme, so it is shown for comparison only. Being slower than
 // the old site does not fail; the mobile benchmark still does. The cookie (storefront password)
-// goes to the preview runs only.
+// goes to the preview runs, and to live only when live is the same store (no custom domain yet).
 const PRELAUNCH = process.env.PRELAUNCH === "1";
 const COOKIE = process.env.PREVIEW_COOKIE || "";
+// With no custom domain yet, live is the same store's published theme, not an old site: compared as live.
+const OLD_SITE = PRELAUNCH && !liveCookie(LIVE, PREVIEW, "same-store");
 const RUNS = Number(process.env.RUNS || 5); // five: on one machine a live site swung from 55 to 87 between runs
 const dir = mkdtempSync(join(tmpdir(), "speed-walk-"));
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -188,7 +190,7 @@ for (const desktop of [false, true]) {
   const form = desktop ? "desktop" : "mobile ";
   let live, prev;
   try {
-    live = await measure(LIVE_P, desktop);
+    live = await measure(LIVE_P, desktop, liveCookie(LIVE, PREVIEW, COOKIE));
   } catch (e) {
     console.log(String(e.message || e));
     // live sent to its login page: the store is open to logged-in customers only, so nothing on this page can be measured
@@ -205,15 +207,15 @@ for (const desktop of [false, true]) {
   }
   // Before launch live is the old site: it shares few files with the preview, so KB is each side's whole page.
   const cmp = compareKb(live.files, prev.files);
-  live.kb = PRELAUNCH ? totalKb(live.files) : cmp.live;
-  prev.kb = PRELAUNCH ? totalKb(prev.files) : cmp.prev;
-  for (const [name, r] of [[PRELAUNCH ? "old site" : "live   ", live], ["preview", prev]]) {
+  live.kb = OLD_SITE ? totalKb(live.files) : cmp.live;
+  prev.kb = OLD_SITE ? totalKb(prev.files) : cmp.prev;
+  for (const [name, r] of [[OLD_SITE ? "old site" : "live   ", live], ["preview", prev]]) {
     console.log(`${form}  ${name}  ${String(r.score).padStart(5)}  ${r.lcp.toFixed(1).padStart(6)}  ${String(Math.round(r.tbt)).padStart(7)}  ${r.cls.toFixed(3)}  ${String(r.kb).padStart(5)}`);
   }
-  if (!PRELAUNCH) for (const line of kbNote(cmp)) console.log(line);
+  if (!OLD_SITE) for (const line of kbNote(cmp)) console.log(line);
   measured++;
   if (prev.score < live.score || prev.lcp > live.lcp) {
-    if (PRELAUNCH) console.log(`  slower than the old site on ${form.trim()} (not a fail before launch: the old site is not a Shopify theme)`);
+    if (OLD_SITE) console.log(`  slower than the old site on ${form.trim()} (not a fail before launch: the old site is not a Shopify theme)`);
     else {
       worse = true;
       console.log(`  WORSE: the preview is slower than live on ${form.trim()} (${path})`);
@@ -227,7 +229,7 @@ for (const desktop of [false, true]) {
 console.log("");
 }
 console.log("\nThe preview bar is hidden (pb=0); the preview redirect (about 800 ms) still counts against the preview.");
-if (PRELAUNCH) console.log(`The store has not launched: "old site" is ${LIVE}, the client's current site, shown for comparison only.`);
+if (OLD_SITE) console.log(`The store has not launched: "old site" is ${LIVE}, the client's current site, shown for comparison only.`);
 if (missed.length) {
   if (worse || !loginOnly(missed, { checked: measured })) process.exit(1);
   console.log(loginOnlyLine("speed", missed));

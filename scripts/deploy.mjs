@@ -48,7 +48,7 @@ import { fileURLToPath } from "node:url";
 import { reviewLink } from "./approval.mjs";
 import { execCli, flag, flagList, flagValues, slashes, slashKeys, sleepSync } from "./platform.mjs";
 import { checkStore } from "./dev-store.mjs";
-import { servesShopify, unlock as unlockStorefront, walkTarget } from "./qa/preview-session.mjs";
+import { ownAddress, servesShopify, unlock as unlockStorefront, walkTarget } from "./qa/preview-session.mjs";
 import { codeHash, reviewStatus } from "./review-stamp.mjs";
 import { CODE_GLOBS, classify, codeFilesIn, hashFile, isTempName, upgradeBaseline } from "./theme-sync.mjs";
 import { lineChanges, smallNotRun, smallVerdict } from "./small-change.mjs";
@@ -379,10 +379,20 @@ console.log("Code pushed. Editor-owned files were not sent.");
 // results that way). Asked here, so the review link and every walk use the address that shows
 // this theme. Could not check means carry on as before, and say so.
 let ON_SHOPIFY = null;
-if (DOMAIN && !SKIP_WALKS) {
+// --domain is the store's own myshopify.com address while it has no custom domain: behind the
+// storefront password it takes the same password route as a store whose domain is not on Shopify yet.
+const OWN_ADDRESS = DOMAIN.toLowerCase() === STORE.toLowerCase();
+let MOVED_TO = null;
+if (DOMAIN && !SKIP_WALKS && OWN_ADDRESS) {
+  const own = await ownAddress(STORE);
+  if (own === null) console.log(`Could not check whether ${STORE} is behind its storefront password; the walks run on it as usual.`);
+  ON_SHOPIFY = own ? !own.shut : null;
+  MOVED_TO = own?.movedTo || null;
+} else if (DOMAIN && !SKIP_WALKS) {
   ON_SHOPIFY = await servesShopify(DOMAIN);
   if (ON_SHOPIFY === null) console.log(`Could not check whether ${DOMAIN} is on Shopify yet; the walks run on it as usual.`);
 }
+const PRELAUNCH_WHY = OWN_ADDRESS ? `${STORE} has no custom domain yet and is behind its storefront password` : `${DOMAIN} is not on Shopify yet (it still serves the old site)`;
 const PRELAUNCH = ON_SHOPIFY === false;
 const REVIEW = reviewLink({ store: STORE, theme: THEME, domain: PRELAUNCH ? null : DOMAIN });
 process.on("exit", () => {
@@ -422,12 +432,16 @@ if (!DOMAIN) {
   console.log("\nSEO, accessibility, widths, visual and speed NOT CHECKED: no --domain in package.json's deploy script (the store's real domain, e.g. www.acme.com.au). Add it and deploy again.");
   process.exit(1);
 }
+if (MOVED_TO) {
+  console.log(`\nNOT CHECKED: ${STORE} now redirects to ${MOVED_TO}, so the store has a custom domain. Set --domain ${MOVED_TO} in package.json's deploy script and deploy again.`);
+  process.exit(1);
+}
 let PASSWORD = process.env.STOREFRONT_PASSWORD || "";
 const PW_FILE = join(ROOT, ".storefront-password");
 if (PRELAUNCH && !PASSWORD && existsSync(PW_FILE)) PASSWORD = readFileSync(PW_FILE, "utf8").trim();
 const target = walkTarget({ domain: DOMAIN, store: STORE, theme: THEME, servesShopify: ON_SHOPIFY, password: PASSWORD });
 if (target.needsPassword) {
-  console.log(`\nNOT CHECKED: ${DOMAIN} is not on Shopify yet, so the walks would measure the old site. Put the storefront password in .storefront-password (gitignored) or STOREFRONT_PASSWORD and deploy again.`);
+  console.log(`\nNOT CHECKED: ${PRELAUNCH_WHY}, so the walks cannot open the preview without the password. Put the storefront password in .storefront-password (gitignored) or STOREFRONT_PASSWORD and deploy again.`);
   process.exit(1);
 }
 const PREVIEW_URL = target.previewUrl;
@@ -436,7 +450,7 @@ if (PRELAUNCH) {
   try { walkEnv.PREVIEW_COOKIE = await unlockStorefront(`https://${STORE}`, PASSWORD); }
   catch (e) { console.log(`\nNOT CHECKED: ${e.message} by ${STORE}, so the walks cannot open the preview. Fix .storefront-password or STOREFRONT_PASSWORD and deploy again.`); process.exit(1); }
   walkEnv.PRELAUNCH = "1";
-  console.log(`\nThe walks run on the myshopify.com preview, because ${DOMAIN} is not on Shopify yet (it still serves the old site).`);
+  console.log(`\nThe walks run on the myshopify.com preview with the storefront password, because ${PRELAUNCH_WHY}.`);
 }
 // The state pages (sold out, on sale, most variants, 404, cart...) the walks also open
 // (scripts/qa/page-list.mjs). Found from live when missing or a month old; could not look means the
@@ -545,5 +559,5 @@ if (SCOPE) {
 const FULL_WALKS = ["carry-over", "forms", "SEO", "accessibility", "widths", "Safari, Firefox and phones", "visual", ...(PRELAUNCH ? [] : ["live comparison", "journeys"]), "speed"];
 console.log(`\nPushed to the ${TARGET_IS_LIVE ? "development store's live theme" : "preview"}. ${and(["QA", "code review", "security review", ...passedWalks(FULL_WALKS)])} ${ledger?.skipped.length ? "passed on every page they ran on" : "all passed"}.`);
 for (const l of ledger?.summary() || []) console.log(l);
-if (allNotRun.length) console.log(`NOT CHECKED: ${allNotRun.join(", ")}${PRELAUNCH ? " (live comparison and journeys: the live address still serves the old site)" : ""}. Say so in the handover.`);
+if (allNotRun.length) console.log(`NOT CHECKED: ${allNotRun.join(", ")}${PRELAUNCH ? ` (live comparison and journeys: ${PRELAUNCH_WHY})` : ""}. Say so in the handover.`);
 if (visualToLook) console.log(`${visualToLook} picture(s) changed or are new (parity/visual/pending.json). The person approving looks at each one; npm run approve asks them to confirm it.`);

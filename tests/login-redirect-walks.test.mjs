@@ -36,7 +36,9 @@ const EMBED = '<script src="https://cdn.widget.example/w.js"></script>';
 
 // loginOnly: every page sends guests to the login page, live and preview (a B2B dealer store);
 // previewLogin: only the preview does. The catalogue still answers, as the Admin API would.
-function startStore({ gated, previewPassword, loginOnly, previewLogin, onlyGatedProducts }) {
+// shut: the whole store, live and preview, sits behind the storefront password (a store with no
+// custom domain yet); the cookie "unlocked=1" opens it.
+function startStore({ gated, previewPassword, loginOnly, previewLogin, onlyGatedProducts, shut }) {
   const server = createServer((req, res) => {
     const origin = `http://${req.headers.host}`;
     const u = new URL(req.url, origin), p = u.pathname;
@@ -46,6 +48,7 @@ function startStore({ gated, previewPassword, loginOnly, previewLogin, onlyGated
     const pages = ["/pages/open", "/pages/market", ...(gated ? ["/pages/gated"] : [])];
     const products = [...(onlyGatedProducts ? [] : [{ handle: "open", product_type: "Tent" }]), ...(gated ? [{ handle: "gated", product_type: "Swag" }] : [])]
       .map((x, i) => ({ id: i + 1, title: x.handle, vendor: "Fixture", tags: [], variants: [{ id: i + 10, price: "10.00", available: true }], ...x }));
+    if (shut && p !== "/password" && !/unlocked=1/.test(req.headers.cookie || "")) return go("/password");
     if (p === "/account/login" && (loginOnly || previewLogin)) return send(200, "text/html; charset=utf-8", LOGIN.replace("</body>", `${EMBED}</body>`));
     if ((loginOnly || (previewLogin && u.searchParams.has("preview_theme_id"))) && !["/account/login", "/products.json", "/collections.json"].includes(p)) return go("/account/login");
     if (p === "/") return page("Home", '<a href="/products/open">Open</a><a href="/collections/all">All</a>');
@@ -236,4 +239,12 @@ test("carry-over: every sampled product sent to login on a store whose homepage 
   assert.match(r.out, /NOT CHECKED +\/products\/gated: the before theme: .*login page came back/, r.out);
   assert.doesNotMatch(r.out, ONCE, r.out);
   assert.equal(r.status, 1, r.out);
+});
+
+test("forms: a store with no custom domain, behind its password, is read on live and preview with the password cookie", async (t) => {
+  const base = await store(t, { gated: false, shut: true });
+  const r = await forms(setup(t).run, base, { PREVIEW_COOKIE: "unlocked=1" });
+  assert.doesNotMatch(r.out, /NOT CHECKED/, r.out);
+  assert.match(r.out, /Forms: \d+ pages compared/, r.out);
+  assert.equal(r.status, 0, r.out);
 });

@@ -36,7 +36,8 @@ start ("Updating the Devote kit in this repo first.") and one line when done.
    the code cannot answer.
 7. **Setup is not finished until the `deploy` script in package.json has all three:**
    `--store` (the `.myshopify.com` address), `--theme` (the preview theme id) and `--domain`
-   (the store's real domain, e.g. `www.acme.com.au`). Without the domain, every deploy skips
+   (the store's real domain, e.g. `www.acme.com.au`; a store with no custom domain yet uses its own
+   `.myshopify.com` address until launch). Without the domain, every deploy skips
    the SEO, accessibility and speed checks. Read what you can from CLAUDE.md,
    `shopify theme list --store <store>` and the live site. For anything still missing, ask the
    person in one message ("To finish setting up I need: ...") and wait for the answer. Do not
