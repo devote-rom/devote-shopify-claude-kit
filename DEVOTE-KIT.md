@@ -1133,7 +1133,8 @@ Each of these reached a client review once. They are here so they reach nobody e
   Never ship photos in `assets/` as fallbacks, and never add a "default image file" text
   field beside a picker: it is a second image setting nobody asked for.
   `python3 scripts/upload-files.py --store <store> <files>` uploads and prints the
-  `shopify://shop_images/...` value to put in the template.
+  `shopify://shop_images/...` value to put in the template (`shopify://files/videos/...` for a
+  video, and the Files CDN url for anything else, such as audio or a PDF).
 - **Turn on the cart drawer opening on add.** Horizon only opens the drawer when a product is
   added if Theme settings > Cart > "Open cart drawer when a product is added" is on
   (`auto_open_cart_drawer`), and it ships off. Without it the add looks like it did nothing.
