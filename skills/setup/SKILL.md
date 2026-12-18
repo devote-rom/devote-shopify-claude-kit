@@ -65,7 +65,8 @@ start ("Updating the Devote kit in this repo first.") and one line when done.
    straight after install, on errors nobody on the build made.
 11. `scripts/qa/no-hard-coded-text.mjs` and every other guard in `npm run qa` treat the repo's
    first commit as the theme as first pulled, with each file a later `Live Sync` commit changed
-   taken from that commit: a problem live had then passes. Read `git log --reverse --format='%h %s' | head`. If the first commit is not the theme
+   taken from that commit, and each file the newest Live Sync left as master had it where the
+   branch began: a problem live had then passes. Read `git log --reverse --format='%h %s' | head`. If the first commit is not the theme
    as downloaded (an empty start, or a fresh theme added in a later commit) and
    `scripts/qa/hard-coded-text-baseline.json` does not exist, run
    `node scripts/qa/no-hard-coded-text.mjs --write-baseline --from <the commit that added the

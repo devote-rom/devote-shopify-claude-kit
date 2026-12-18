@@ -486,8 +486,9 @@ lock) gets `{% # hard-coded-ok: <why> %}` on its line or the line above; the rea
 attribute, a string printed without `| t`, a worded `| default:` and a label passed to `render` or
 assigned as a literal, in `sections/`, `snippets/` and `blocks/`. It compares each file with live
 as last synced: the theme as it was first pulled (the repo's first commit), with each file a later
-`Live Sync` commit changed taken from that commit, so text live already had passes and only what
-the build added fails. Files that page builders and apps write (PageFly, GemPages,
+`Live Sync` commit changed taken from that commit, and each file the newest Live Sync left exactly as
+master (or main) had it where the branch began taken as live's too, so text live already had passes
+and only what the build added fails. Files that page builders and apps write (PageFly, GemPages,
 Locksmith, the editor's generated blocks) are skipped, because their text is edited in that app.
 If the first commit is not the theme as downloaded (a fresh Horizon added in a later commit), record
 that commit once: `node scripts/qa/no-hard-coded-text.mjs --write-baseline --from <commit>`, and
@@ -1266,7 +1267,12 @@ branch merges into main.
    never `--no-verify`. A guard problem live already had passes; only problems the build adds
    fail. Live is the theme as first pulled (the repo's first commit, or the `from` commit in
    `hard-coded-text-baseline.json`), with each file a later commit whose subject starts
-   `Live Sync` (not a merge) changed taken from that commit. A `Staging Sync` is not live. Commit
+   `Live Sync` (not a merge) changed taken from that commit. A file the newest Live Sync left alone is
+   live's when it is exactly as master (or main) had it where the branch left master: releases reach
+   master through merges, and the pull found it the same as live. A file the branch changed before
+   that sync, or a release not yet finished into master, is not. This trusts master (or main, or
+   origin's) to hold only releases that went live: merge a release into master only once it is live.
+   A `Staging Sync` is not live. Commit
    every pull of live as `Live Sync ...` and nothing else under that name: the task's own lines in
    a `Live Sync` commit, a hand merge with live's change included, pass as live's. A push in another repo (plain `cd` and git steps, a git step's
    output through `2>&1 | tail -N` or `| head -N` included) is that repo's to gate.

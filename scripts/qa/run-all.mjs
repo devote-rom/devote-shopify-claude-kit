@@ -72,9 +72,10 @@ if (!haveCli("shopify")) {
 // every push was blocked by problems nobody on the build had made, and pushes went out with
 // --no-verify. When a guard fails, it is run again on live as last synced: the theme as first pulled
 // (the commit in hard-coded-text-baseline.json ("from") when that file exists, otherwise the repo's
-// first commit), with each file a later Live Sync commit changed taken from that commit
-// (scripts/live-synced.mjs; on a long-lived repo, Dec 2026, years of other teams' live code failed
-// every push). The same starting point no-hard-coded-text.mjs uses. Each problem it prints there,
+// first commit), with each file a later Live Sync commit changed taken from that commit, and each
+// file the newest Live Sync left as master had it taken from that sync (scripts/live-synced.mjs; on
+// a long-lived repo, Dec 2026, years of other teams' live code failed every push). The same
+// starting point no-hard-coded-text.mjs uses. Each problem it prints there,
 // line numbers aside, may stay (as often as it was there). no-hard-coded-text.mjs keeps its own comparison.
 const ROOT = join(HERE, "..", "..");
 const OWN_BASELINE = new Set(["no-hard-coded-text.mjs"]);
