@@ -65,12 +65,12 @@ const answer = (u) => (gate.notFound || []).includes(pathOf(u)) ? 404 : 200;
 // A reading of an empty page: an empty list, and an empty list for any field a walk asks it for.
 const data = () => new Proxy([], { get: (t, k) => (k in t || typeof k !== "string" || k === "then" || k === "error" ? t[k] : []) });
 function newPage() {
-  let at = "about:blank";
+  let at = "about:blank", asked = "";
   const page = {
-    goto: async (u) => { at = gated(u) ? new URL("/account/login", u).toString() : u; const s = answer(u); return { status: () => s, headers: () => ({}) }; },
+    goto: async (u) => { asked = pathOf(u); at = gated(u) ? new URL("/account/login", u).toString() : u; const s = answer(u); return { status: () => s, headers: () => ({}) }; },
     url: () => at,
     title: async () => "Store",
-    evaluate: async () => data(),
+    evaluate: async () => { if ((gate.throwOn || []).includes(asked)) throw new TypeError("Cannot read properties of null (reading 'appendChild')"); return data(); },
     $: async () => null,
     cookies: async () => [],
     screenshot: async () => Buffer.from(""),
@@ -79,7 +79,7 @@ function newPage() {
   };
   return new Proxy(page, { get: (t, k) => (k in t || k === "then" ? t[k] : async () => {}) });
 }
-const browser = () => ({ newPage: async () => newPage(), close: async () => {}, userAgent: async () => "Fake", connected: true, pages: async () => [] });
+const browser = () => ({ newPage: async () => newPage(), createBrowserContext: async () => ({ newPage: async () => newPage(), close: async () => {} }), close: async () => {}, userAgent: async () => "Fake", connected: true, pages: async () => [] });
 export default { launch: async () => browser(), connect: async () => browser() };
 `;
 const FAKE_LAUNCHER = `export const Launcher = { getInstallations: () => ["fake-chrome"] };\nexport async function launch() { return { port: 1, kill: async () => {} }; }\n`;
@@ -154,6 +154,26 @@ for (const [walk, extra] of [
     assert.equal(r.status, LOGIN_ONLY_EXIT, r.out);
   });
 }
+
+test("browsers: a script error while a page goes to the login page still counts as the login gate", async (t) => {
+  const r = await setup(t).run("browsers-walk.mjs", { login: "all", throwOn: ["/products/tee"] }, [], { BROWSERS_ENGINES: "android-pixel" });
+  saysOnce(r.out);
+  assert.equal(r.status, LOGIN_ONLY_EXIT, r.out);
+});
+
+test("browsers: the same script error on a page that stayed put is still NOT CHECKED and exits 1", async (t) => {
+  const r = await setup(t).run("browsers-walk.mjs", { throwOn: ["/products/tee"] }, [], { BROWSERS_ENGINES: "android-pixel" });
+  assert.match(r.out, /NOT CHECKED \/products\/tee .*appendChild/, r.out);
+  assert.doesNotMatch(r.out, ONCE, r.out);
+  assert.equal(r.status, 1, r.out);
+});
+
+test("journeys: live and preview both sending guests to login says so once, exits 3 and looks for nothing", async (t) => {
+  const r = await setup(t).run("journeys-walk.mjs", { login: "all" });
+  saysOnce(r.out);
+  assert.doesNotMatch(r.out, /NOT FOUND/, r.out);
+  assert.equal(r.status, LOGIN_ONLY_EXIT, r.out);
+});
 
 test("a11y: a login-gated store's 404 for a hidden page still counts as login-only", async (t) => {
   const r = await setup(t).run("a11y-walk.mjs", { login: "all", notFound: ["/pages/stores"] });

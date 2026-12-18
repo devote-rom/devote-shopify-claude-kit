@@ -176,6 +176,15 @@ test("settledRead: a guest sent to login is not checked, whether the read broke 
   assert.deepEqual(await settled(fakePage(login, []), "/account/login"), { data: "read" });
 });
 
+test("settledRead: any read that broke while the page went to the login page is the login gate", async () => {
+  const login = "https://example.com/account/login";
+  const NULL_HEAD = "Cannot read properties of null (reading 'appendChild')";
+  assert.match((await settled(fakePage("https://example.com/products/x", [{ go: login, fail: NULL_HEAD }]), "/products/x")).error, /login page came back/);
+  let now = "https://example.com/products/x";
+  const later = { at: () => now, read: async () => { setTimeout(() => (now = login), 0); throw new Error(NULL_HEAD); } };
+  assert.match((await settledRead(later.at, later.read, "/products/x", { waitMs: 5 })).error, /login page came back/, "the redirect landed just after the read broke");
+});
+
 test("settledRead: a page that reloads itself is read again, once", async () => {
   const u = "https://example.com/cart";
   assert.deepEqual(await settled(fakePage(u, [{ fail: DESTROYED }]), "/cart"), { data: "read" });

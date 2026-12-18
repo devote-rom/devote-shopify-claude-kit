@@ -502,10 +502,10 @@ for (const [label, script, env] of SMALL ? [
   if (label === "visual" && r.status === 2) { visualToLook = readVisualPending().length; continue; }
   if (r.status !== 0) failedWalks.push(label);
 }
-// Only the carry-over, forms, live comparison and speed walks see live, and each says login-only only
-// when live sent it to login, so only they can tell a login-only store from a preview that sends guests
-// to login. Without one of them confirming it, it is a failure.
-const LIVE_SEEN = ["carry-over", "forms", "live comparison", "speed"];
+// Only the carry-over, forms, live comparison, journeys and speed walks see live, and each says
+// login-only only when live sent it to login, so only they can tell a login-only store from a preview
+// that sends guests to login. Without one of them confirming it, it is a failure.
+const LIVE_SEEN = ["carry-over", "forms", "live comparison", "journeys", "speed"];
 if (loginOnlyWalks.length && !loginOnlyWalks.some((l) => LIVE_SEEN.includes(l))) {
   console.log(`\n${and(loginOnlyWalks)} found the store login-only, but no walk that opens live (${LIVE_SEEN.join(", ")}) ran and confirmed live does the same, so the preview may be what sends guests there. Counted as failed: run a full npm run deploy.`);
   failedWalks.push(...loginOnlyWalks.splice(0));

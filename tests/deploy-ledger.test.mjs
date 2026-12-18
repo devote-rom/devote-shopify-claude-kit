@@ -241,7 +241,7 @@ test("login-only walks with no walk that opens live confirming it count as faile
   try {
     const r = deploy({ ...LOGIN_ONLY, FAIL_LIVE_COMPARE_WALK: "0", FAIL_SPEED_WALK: "0" });
     assert.equal(r.status, 1, r.stdout + r.stderr);
-    assert.match(r.stdout, /no walk that opens live \(carry-over, forms, live comparison, speed\) ran and confirmed/);
+    assert.match(r.stdout, /no walk that opens live \(carry-over, forms, live comparison, journeys, speed\) ran and confirmed/);
     assert.match(r.stdout, /but SEO and accessibility and widths .* failed\. Not ready to hand over/);
     assert.equal(pass(), null, "no QA pass");
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -267,6 +267,17 @@ test("forms and carry-over that find the store login-only are NOT CHECKED with t
     assert.match(r.stdout, /QA, code review, security review and journeys all passed\./);
     assert.doesNotMatch(r.stdout, /Not ready to hand over/);
     for (const w of ["carry-over", "forms"]) assert.ok(pass().notRun.includes(`${w} (the store is login-only)`), JSON.stringify(pass().notRun));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("journeys finding the store login-only is NOT CHECKED and confirmation enough: it only says so when live sent guests to login too", () => {
+  const { dir, deploy, pass } = setup();
+  try {
+    const r = deploy({ FAIL_JOURNEYS_WALK: "3" });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /NOT CHECKED: journeys, because the store is login-only/);
+    assert.doesNotMatch(r.stdout, /journeys all passed/);
+    assert.ok(pass().notRun.includes("journeys (the store is login-only)"), JSON.stringify(pass().notRun));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
