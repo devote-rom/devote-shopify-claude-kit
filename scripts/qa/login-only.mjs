@@ -8,9 +8,9 @@
 // carries it to the person approving, who checks those pages by hand while logged in.
 //
 // The walks that see only the preview cannot tell a login-only store from a preview that sends every
-// guest to login. The carry-over, forms, live comparison and speed walks open live too, and count a
-// login page only when live sent them there, and deploy accepts a login-only walk only when one of
-// those confirmed it, so a preview that gates pages live does not still fails the deploy.
+// guest to login. The carry-over, forms, live comparison, journeys and speed walks open live too, and
+// count a login page only when live sent them there, and deploy accepts a login-only walk only when one
+// of those confirmed it, so a preview that gates pages live does not still fails the deploy.
 
 export const LOGIN_ONLY_EXIT = 3;
 

@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  cartCountFrom, compareJourney, isFormSend, isPopupApp, isTracking, moneyMatches, newProblems, parseStep, pickProducts,
+  cartCountFrom, compareJourney, guestLoginGate, isFormSend, isPopupApp, isTracking, moneyMatches, newProblems, parseStep, pickProducts,
   pickVariantChange, problemKey, searchWord, stepLabel, stepVerdict, strategiesFor, STRATEGIES, validateJourneys,
 } from "../scripts/qa/journeys-walk.mjs";
 
@@ -277,4 +277,22 @@ test("a real search page with no results still FAILs", async () => {
   assert.deepEqual(ctx.steps.map((s) => [s.status, s.detail]), [["fail", "/search?q=tent shows no products"]]);
   const passed = searchCtx("cloudflare-challenge.html");
   assert.equal(await passed.step("a passing step", async () => ({ status: "pass" })), true, "a pass is never second-guessed");
+});
+
+test("guests sent to the login page on live and on the preview: the store is login-only", () => {
+  const gate = guestLoginGate({ live: "https://shop.test/account/login", preview: "https://shop.test/en-au/account/login?return_url=%2F" });
+  assert.ok(gate);
+  assert.equal(gate.length, 2);
+});
+
+test("only the preview, or only live, sent to the login page is not a login-only store", () => {
+  assert.equal(guestLoginGate({ live: "https://shop.test/", preview: "https://shop.test/account/login" }), null, "the preview alone is a defect of the build");
+  assert.equal(guestLoginGate({ live: "https://shop.test/account/login", preview: "https://shop.test/?preview_theme_id=2" }), null);
+});
+
+test("a public store, the password page, or a homepage that did not load is not a login-only store", () => {
+  assert.equal(guestLoginGate({ live: "https://shop.test/", preview: "https://shop.test/?preview_theme_id=2" }), null);
+  assert.equal(guestLoginGate({ live: "https://shop.test/password", preview: "https://shop.test/password" }), null);
+  assert.equal(guestLoginGate({ live: "", preview: "https://shop.test/account/login" }), null);
+  assert.equal(guestLoginGate({}), null);
 });

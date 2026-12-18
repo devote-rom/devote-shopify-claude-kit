@@ -85,10 +85,12 @@ out, nothing but its login page. A walk that found the homepage (or every page i
 the login page, and nothing else wrong, says "the store is login-only" once and exits 3, and deploy
 lists it as NOT CHECKED: not passed, and not a failed handover, or the deploy could never pass on
 that store. The QA pass carries it to the person approving, who checks those pages by hand while
-logged in. Deploy accepts that only when the carry-over, forms, live comparison or speed walk, which
-open live too, found live sends guests to login as well; otherwise the preview may be the gate, and
-it fails. A
+logged in. Deploy accepts that only when the carry-over, forms, live comparison, journeys or speed
+walk, which open live too, found live sends guests to login as well; otherwise the preview may be the
+gate, and it fails. A
 public store with one customer-only page is not login-only: that page stays NOT CHECKED and fails.
+On a login-only store the journeys walk runs only the `"customers"` journeys (see "Logged in as each
+customer type").
 
 For a store that has not launched, put the storefront password in `.storefront-password` in the
 repo root (one line, gitignored by `install.sh`), or set `STOREFRONT_PASSWORD`. Until launch the

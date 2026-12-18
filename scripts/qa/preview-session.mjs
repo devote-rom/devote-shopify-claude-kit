@@ -115,9 +115,9 @@ export async function settledRead(at, read, asked, { waitMs = 3000 } = {}) {
   for (let again = true; ; again = false) {
     let data, err = null;
     try { data = await read(); } catch (e) { err = e; }
-    if (err && !NAVIGATED.test(err.message)) return { error: err.message };
     if (err) await new Promise((ok) => setTimeout(ok, waitMs));
     if (onLoginPage(at(), asked)) return { error: "the store's login page came back, not the page (the store is open to logged-in customers only)" };
+    if (err && !NAVIGATED.test(err.message)) return { error: err.message };
     if (path() !== start) return { error: `the page went to ${path()} while it was read` };
     if (!err) return { data };
     if (!again) return { error: `the page kept navigating while it was read: ${err.message}` };
