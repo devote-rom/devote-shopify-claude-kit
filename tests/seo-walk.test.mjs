@@ -6,6 +6,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   stripPreviewParams,
+  failKey,
+  baselineFrom,
+  againstBaseline,
+  raised,
   pageTypeOf,
   titleIssues,
   descriptionIssues,
@@ -311,4 +315,58 @@ test("a page already on the store's login page when read is NOT CHECKED, not rea
 test("the login page is read when it is the page asked for, and a redirect before the read is not a failure", async () => {
   assert.deepEqual(await readSettled(fakePage({ url: "https://shop.test/account/login" }), () => {}, "https://shop.test/account/login", { waitMs: 1 }), { data: { h1s: [] } });
   assert.deepEqual(await readSettled(fakePage({ url: "https://shop.test/en-au/products/x" }), () => {}, WANTED, { waitMs: 1 }), { data: { h1s: [] } });
+});
+
+// An older theme (Dec 2026): 32 SEO FAILs on 7 pages a task never touched, all on live too, so no
+// full deploy could pass. A baseline read from live lets those pass and still fails anything new.
+test("failKey: the kind of problem, without examples or quoted text, counting a leading number", () => {
+  assert.deepEqual(failKey(imageIssues([{ src: "a.jpg", alt: null }, { src: "b.jpg", alt: null }])[0]), { key: "alt: image(s) with no alt attribute", n: 2 });
+  assert.deepEqual(failKey(h1Issues([])[0]), { key: "h1: no H1", n: 1 });
+  assert.deepEqual(failKey(h1Issues([{ text: "A" }, { text: "B" }])[0]), { key: "h1: H1s", n: 2 });
+  assert.deepEqual(failKey(headingOrderIssues([{ level: 2, text: "Shop" }, { level: 4, text: "Reels" }])[0]), { key: 'headings: H2 then H4 "..."', n: 1 });
+  assert.deepEqual(failKey({ level: "FAIL", check: "links", msg: "/pages/old: 404" }), { key: "links: /pages/old: 404", n: 1 });
+});
+
+test("failKey: the same defect keys the same on live and the preview, and different defects differ", () => {
+  const key = (i) => failKey(i).key;
+  const req = "https://shop.example/products/tee";
+  assert.equal(key(canonicalIssues(["https://shop.example/products/other"], req)[0]), key(canonicalIssues(["https://other.example/products/other"], req)[0]));
+  assert.equal(key(canonicalIssues(["/products/tee"], req)[0]), "canonical: not absolute: /products/tee");
+  assert.notEqual(key(canonicalIssues(["https://shop.example/products/other"], req)[0]), key(canonicalIssues(["https://shop.example/collections/all"], req)[0]));
+  const dup = (pages) => key(duplicateIssues(pages, "title", "title").get("/")[0]);
+  assert.equal(dup([{ path: "/", title: "Shop" }, { path: "/a", title: "Shop" }]), dup([{ path: "/", title: "Shop" }, { path: "/b", title: "Shop" }, { path: "/c", title: "Shop" }]));
+  assert.equal(key(jsonLdIssues(["{ broken"], "page")[0]), "json-ld: does not parse");
+  assert.notEqual(key(h1Issues([])[0]), key(h1Issues([{ text: "a" }, { text: "b" }])[0]));
+});
+
+test("a FAIL live already had is KNOWN and passes; a new one, or more of the same, still FAILs", () => {
+  const live = [...h1Issues([]), ...imageIssues([{ src: "a.jpg", alt: null }]), ...headingOrderIssues([{ level: 2, text: "x" }, { level: 4, text: "y" }])];
+  const baseline = baselineFrom([{ page: "/", issues: live }])["/"];
+  assert.deepEqual(baseline, { "h1: no H1": 1, "alt: image(s) with no alt attribute": 1, 'headings: H2 then H4 "..."': 1 });
+
+  const same = againstBaseline([...h1Issues([]), ...imageIssues([{ src: "other.jpg", alt: null }])], baseline);
+  assert.deepEqual(same.map((i) => i.level), ["KNOWN", "KNOWN"]);
+
+  const worse = againstBaseline([...imageIssues([{ src: "a.jpg", alt: null }, { src: "b.jpg", alt: null }]), ...ogIssues({ title: "t", description: "d", type: "website", url: "" })], baseline);
+  assert.equal(worse[0].level, "FAIL");
+  assert.match(worse[0].msg, /\(2, baseline 1\)$/);
+  assert.equal(worse[1].level, "FAIL", "a check live passed is not in the baseline");
+  assert.equal(worse[1].msg, "no og:url");
+
+  const warn = { level: "WARN", check: "title", msg: "12 characters" };
+  assert.deepEqual(againstBaseline([warn], baseline), [warn], "a WARN stays a WARN");
+  assert.equal(againstBaseline(h1Issues([]), undefined)[0].level, "FAIL", "no baseline for the page: every FAIL counts");
+});
+
+test("baselineFrom keys each page on its own, so one bad product does not let another get worse", () => {
+  const two = imageIssues([{ src: "a", alt: null }, { src: "b", alt: null }]);
+  const one = imageIssues([{ src: "a", alt: null }]);
+  const b = baselineFrom([{ page: "/products/a", issues: one }, { page: "/products/b", issues: two }, { page: "(site)", issues: [] }]);
+  assert.deepEqual(b, { "/products/a": { "alt: image(s) with no alt attribute": 1 }, "/products/b": { "alt: image(s) with no alt attribute": 2 }, "(site)": {} });
+  assert.equal(againstBaseline(two, b["/products/a"])[0].level, "FAIL");
+});
+
+test("raised: rewriting the baseline lists every count it raised", () => {
+  assert.deepEqual(raised({ "/": { "h1: no H1": 1 } }, { "/": { "h1: no H1": 1, "lang: <html> has no lang": 1 }, "/x": { "h1: no H1": 1 } }), ["/  lang: <html> has no lang: 0 -> 1", "/x  h1: no H1: 0 -> 1"]);
+  assert.deepEqual(raised({ "/": { "h1: no H1": 1 } }, { "/": {} }), []);
 });

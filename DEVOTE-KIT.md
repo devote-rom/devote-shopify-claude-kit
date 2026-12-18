@@ -632,6 +632,16 @@ header or footer groups, one hard-coded H1 on the homepage, and the title, canon
 description and `lang` tags in place. A page the walk could not load is NOT CHECKED and
 exits 1, never a pass.
 
+An older theme that arrives with SEO defects of its own gets a baseline read from live, once:
+`PREVIEW_URL='https://<domain>/' npm run seo -- --write-baseline`, then commit
+`scripts/qa/seo-walk-baseline.json`. It counts each page's FAILs on its own (site-wide ones and
+broken links under `(site)`). After that a FAIL live already had on that page is listed as KNOWN
+and passes; a new one, more of one than live had, or any FAIL on a page the baseline does not list
+still fails. Rewriting it prints every count it raised, for the handover. It refuses a preview URL
+(the build's own defects would become baseline) and refuses while any page or link is NOT CHECKED.
+Before launch, the password-protected myshopify.com address with no `preview_theme_id` is live.
+KNOWN items go in the handover report like WARNs.
+
 ---
 
 ## Apps

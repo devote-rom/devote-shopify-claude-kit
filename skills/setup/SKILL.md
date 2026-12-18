@@ -53,7 +53,10 @@ start ("Updating the Devote kit in this repo first.") and one line when done.
 9. If `scripts/qa/a11y-baseline.json` does not exist and the theme was not built by this kit,
    run `npm run a11y -- --write-baseline` against the preview (`PREVIEW_URL=...`), commit the
    baseline, and tell the person the counts in one line: the theme's existing accessibility
-   problems are now recorded and may only fall, and new ones fail the deploy.
+   problems are now recorded and may only fall, and new ones fail the deploy. Likewise, if
+   `scripts/qa/seo-walk-baseline.json` does not exist, run
+   `PREVIEW_URL='https://<domain>/' npm run seo -- --write-baseline` against the live site (it
+   refuses a preview), commit it, and tell the person the count of FAILs it recorded in one line.
 10. If `scripts/qa/theme-check-baseline.json` does not exist and the theme was not built by this
    kit, run `node scripts/qa/run-all.mjs --write-baseline` (needs the Shopify CLI), commit the
    baseline, and tell the person the count in one line: the theme's existing theme check errors

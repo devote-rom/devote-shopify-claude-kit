@@ -15,10 +15,20 @@
 // empty product description, a title outside 30 to 60 characters) and goes in the handover report.
 // A page or link that could not be fetched is NOT CHECKED and also exits 1: it is never a pass.
 //
+// Older themes arrive with SEO defects of their own, and a task that never touches them could never
+// pass a full deploy (Dec 2026: 32 FAILs on 7 pages live had too, no H1 or JSON-LD on the homepage).
+// `PREVIEW_URL='https://<domain>/' npm run seo -- --write-baseline` reads the live site and records
+// each page's FAILs in scripts/qa/seo-walk-baseline.json (site-wide ones and broken links under
+// "(site)"). After that a FAIL in the baseline is listed as KNOWN and passes; a new one, more of one
+// than live had, or any FAIL on a page the baseline does not list, still FAILs. Rewriting it lists
+// every count it raised. It refuses a preview URL (the build's own defects would become baseline)
+// and refuses while any page or link is NOT CHECKED (a page left out would count zero). Before
+// launch, the password-protected myshopify.com address with no preview_theme_id is the live theme.
+//
 // Sources for each rule: Google Search Central (title links, snippets, canonicals, robots meta,
 // image SEO, structured data for Product, BreadcrumbList and Article, hreflang), ogp.me, the W3C
 // WAI decorative-images tutorial, and axe-core's heading rules. See "SEO checks" in CLAUDE.md.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyCookies, cookieHeader, mergeCookies, onLoginPage, onPasswordPage } from "./preview-session.mjs";
@@ -28,6 +38,7 @@ import { pacedGoto, pacedFetch } from "./pace.mjs";
 import { pathList } from "./page-list.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const BASELINE = join(ROOT, "scripts", "qa", "seo-walk-baseline.json");
 
 // ------------------------------------------------------------------------------ pure functions
 // Every rule is a pure function of what was read from the page, so tests/seo-walk.test.mjs can
@@ -332,6 +343,61 @@ export const sitemapIssues = (status, text) => (status !== 200 ? [fail("sitemap"
 
 // ----------------------------------------------------------------------------------- the walk
 
+// A FAIL's key in the baseline: its check and the kind of problem, without what can differ between
+// live and the preview for the same defect: examples, quoted text, a URL's host, a parser's message,
+// the other pages a duplicate title is shared with. A message that starts with a count ("3 image(s)
+// with no alt attribute: a.jpg, ...") counts that many.
+const path = (u) => { try { return new URL(u).pathname; } catch { return u; } };
+export function failKey(issue) {
+  const lead = /^(\d+) (.*)$/s.exec(issue.msg);
+  const kind = (lead ? lead[2].replace(/: .*$/s, "") : issue.msg)
+    .replace(/"[^"]*"/g, '"..."')
+    .replace(/^(does not parse|relative hreflang URL\(s\)): .*$/s, "$1")
+    .replace(/^(same (?:title|description) as) .*$/s, "$1")
+    .replace(/https?:\/\/[^\s,)]+/g, path);
+  return { key: `${issue.check}: ${kind}`, n: lead ? Number(lead[1]) : 1 };
+}
+
+export function failCounts(issues) {
+  const out = {};
+  for (const i of issues) if (i.level === "FAIL") { const { key, n } = failKey(i); out[key] = (out[key] || 0) + n; }
+  return out;
+}
+
+// Where each issue is counted: its page's path, or SITE for site-wide ones and for broken links,
+// which are checked once across all pages, so the page they land on depends on the page order.
+export const SITE = "(site)";
+
+/** { page: { key: count } } from [{ page, issues }]. */
+export function baselineFrom(pages) {
+  const out = {};
+  for (const { page, issues } of pages) {
+    out[page] = out[page] || {};
+    for (const [k, n] of Object.entries(failCounts(issues))) out[page][k] = Math.max(out[page][k] || 0, n);
+  }
+  return out;
+}
+
+/** The keys a new baseline counts more of than the old one did, as "page  key: old -> new". */
+export function raised(before, after) {
+  const out = [];
+  for (const [page, keys] of Object.entries(after)) for (const [k, n] of Object.entries(keys)) if (n > (before?.[page]?.[k] || 0)) out.push(`${page}  ${k}: ${before?.[page]?.[k] || 0} -> ${n}`);
+  return out;
+}
+
+// One page's issues against its own baseline, in the same order: a FAIL live already had (no more
+// of it than live had) becomes KNOWN; one above its baseline stays FAIL and says both counts.
+export function againstBaseline(issues, baseline = {}) {
+  const counts = failCounts(issues);
+  return issues.map((i) => {
+    if (i.level !== "FAIL") return i;
+    const { key } = failKey(i);
+    const allowed = baseline[key] || 0;
+    if (counts[key] <= allowed) return { ...i, level: "KNOWN" };
+    return allowed ? { ...i, msg: `${i.msg} (${counts[key]}, baseline ${allowed})` } : i;
+  });
+}
+
 const DEFAULT_TYPES = ["home", "collection", "product", "blog", "article", "page", "search"];
 
 function loadConfig() {
@@ -448,6 +514,11 @@ async function main() {
   const base = new URL(RAW);
   const themeId = base.searchParams.get("preview_theme_id");
   const cfg = loadConfig();
+  const writeBaseline = process.argv.includes("--write-baseline");
+  if (writeBaseline && themeId) {
+    console.log(`Not writing ${BASELINE}: give it the live site (PREVIEW_URL='https://<domain>/'), not a preview. A baseline holds the problems live already has; read from a preview it would hold the build's own.`);
+    process.exit(1);
+  }
 
   let puppeteer, Launcher;
   try {
@@ -523,7 +594,7 @@ async function main() {
 
   // Nothing could be read logged out, and the links and robots.txt of a login-only store say nothing
   // about the pages behind its login.
-  if (!pages.length && notChecked.length === missed.length && loginOnly(missed)) {
+  if (!writeBaseline && !pages.length && notChecked.length === missed.length && loginOnly(missed)) {
     await browser.close();
     for (const n of notChecked) console.log(`NOT CHECKED  ${n}`);
     console.log(loginOnlyLine("SEO", missed));
@@ -560,10 +631,34 @@ async function main() {
   const get = async (p) => { try { const r = await pacedFetch(new URL(p, base.origin), cookieHeader() ? { headers: { cookie: cookieHeader() } } : undefined); return [r.status, await r.text()]; } catch (e) { notChecked.push(`${p}: ${e.message}`); return [0, ""]; } };
   site.push(...robotsTxtIssues(...(await get("/robots.txt")), { prelaunch: process.env.PRELAUNCH === "1" }), ...sitemapIssues(...(await get("/sitemap.xml"))));
 
-  // Report
   const cols = ["h1", "headings", "title", "description", "canonical", "robots", "alt", "og", "json-ld", "links"];
+  const own = (p) => cols.filter((c) => c !== "links").flatMap((c) => p.issues[c]);
+  if (writeBaseline) {
+    if (notChecked.length || !pages.length) {
+      console.log(`Not writing ${BASELINE}: ${notChecked.length ? `${notChecked.length} page${notChecked.length === 1 ? " or link was" : "s or links were"} NOT CHECKED` : "no page was checked"}, and a baseline must count every page. Fix these, then run it again:`);
+      for (const n of notChecked) console.log(`  ${n}`);
+      process.exit(1);
+    }
+    const before = existsSync(BASELINE) ? JSON.parse(readFileSync(BASELINE, "utf8")) : null;
+    const next = baselineFrom([...pages.map((p) => ({ page: p.path, issues: own(p) })), { page: SITE, issues: [...site, ...pages.flatMap((p) => p.issues.links)] }]);
+    writeFileSync(BASELINE, JSON.stringify(next, null, 2) + "\n");
+    console.log(`Wrote ${BASELINE} from ${base.origin}. Commit it; from now on a FAIL above it fails.`);
+    const up = before ? raised(before, next) : [];
+    if (up.length) { console.log(`It counts more than the baseline it replaced (live got worse, or a page was added); say so in the handover:`); for (const u of up) console.log(`  ${u}`); }
+    console.log("");
+  }
+  const baseline = existsSync(BASELINE) ? JSON.parse(readFileSync(BASELINE, "utf8")) : {};
+  for (const p of pages) {
+    const judged = againstBaseline(own(p), baseline[p.path]);
+    for (const c of cols) if (c !== "links") p.issues[c] = judged.splice(0, p.issues[c].length);
+  }
+  const shared = againstBaseline([...site, ...pages.flatMap((p) => p.issues.links)], baseline[SITE]);
+  site.splice(0, site.length, ...shared.splice(0, site.length));
+  for (const p of pages) p.issues.links = shared.splice(0, p.issues.links.length);
+
+  // Report
   const short = { h1: "H1", headings: "Hn", title: "title", description: "desc", canonical: "canon", robots: "index", alt: "alt", og: "og", "json-ld": "ld", links: "links" };
-  const cell = (is) => (is.some((i) => i.level === "FAIL") ? "FAIL" : is.length ? "warn" : "ok");
+  const cell = (is) => (is.some((i) => i.level === "FAIL") ? "FAIL" : is.some((i) => i.level === "KNOWN") ? "known" : is.length ? "warn" : "ok");
   const pw = Math.min(46, Math.max(4, ...pages.map((p) => p.path.length)));
   console.log(`SEO walk: ${pages.length} pages from ${cfg.from}, ${checkedLinks} internal links, preview theme ${themeId || "(none: checking the live theme)"}\n`);
   console.log(`${"type".padEnd(10)} ${"page".padEnd(pw)} ${cols.map((c) => short[c].padEnd(5)).join(" ")}`);
@@ -571,10 +666,10 @@ async function main() {
 
   const all = pages.flatMap((p) => cols.flatMap((c) => p.issues[c].map((i) => ({ ...i, path: p.path }))));
   all.push(...site.map((i) => ({ ...i, path: "(site)" })));
-  for (const level of ["FAIL", "WARN"]) {
+  for (const level of ["FAIL", "KNOWN", "WARN"]) {
     const xs = all.filter((i) => i.level === level);
     if (!xs.length) continue;
-    console.log(`\n${level} (${xs.length})`);
+    console.log(`\n${level} (${xs.length}${level === "KNOWN" ? ", live had them too: scripts/qa/seo-walk-baseline.json" : ""})`);
     for (const i of xs) console.log(`  ${i.path}  ${i.check}: ${i.msg}`);
   }
   if (notChecked.length) {
@@ -582,7 +677,8 @@ async function main() {
     for (const n of notChecked) console.log(`  ${n}`);
   }
   const fails = all.filter((i) => i.level === "FAIL").length;
-  console.log(`\n${fails} FAIL, ${all.length - fails} WARN${notChecked.length ? `, ${notChecked.length} not checked` : ""}. FAILs block the handover; WARNs go in the report.`);
+  const known = all.filter((i) => i.level === "KNOWN").length;
+  console.log(`\n${fails} FAIL, ${known ? `${known} KNOWN, ` : ""}${all.length - fails - known} WARN${notChecked.length ? `, ${notChecked.length} not checked` : ""}. FAILs block the handover; WARNs go in the report.`);
   if (notChecked.length === missed.length && loginOnly(missed, { failed: fails, checked: pages.length })) { console.log(loginOnlyLine("SEO", missed)); process.exit(LOGIN_ONLY_EXIT); }
   process.exit(fails || notChecked.length ? 1 : 0);
 }

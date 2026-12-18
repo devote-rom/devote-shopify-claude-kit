@@ -407,7 +407,7 @@ const seoListed = (root) => readJson(root, "design/seo-pages.json")?.pages || nu
 /** The page walks the ledger knows: each one's page list (as the walk itself reads it) and what keys its version. */
 export const LEDGER_WALKS = {
   "scripts/qa/seo-walk.mjs": {
-    name: "seo-walk", env: "SEO_PAGES", whole: true, config: ["design/seo-pages.json"], scope: ["SEO_BRAND", "SEO_LINK_CAP"],
+    name: "seo-walk", env: "SEO_PAGES", whole: true, config: ["design/seo-pages.json", "scripts/qa/seo-walk-baseline.json"], scope: ["SEO_BRAND", "SEO_LINK_CAP"],
     pages: (root, env) => {
       const listed = env.SEO_PAGES ? pathList(env.SEO_PAGES, "SEO_PAGES") : seoListed(root);
       if (!listed?.length) return null;
