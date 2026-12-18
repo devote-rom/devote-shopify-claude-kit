@@ -254,6 +254,10 @@ ensure_lines .gitignore '.release-approval.json'
 ensure_lines .gitignore '.qa-pass.json'
 # A store that has not launched: the storefront password the walks use to open the myshopify.com preview.
 ensure_lines .gitignore '.storefront-password'
+# releases.log is committed after every release; a brand's *.log rule hid it (15 Dec 2026).
+if git check-ignore -q --no-index releases.log 2>/dev/null; then
+  add_lines .gitignore '!releases.log'
+fi
 ensure_lines .shopifyignore '.theme-incoming/' 'node_modules/' 'parity/' 'design/' 'scripts/'
 
 # -------------------------------------------------------------------- plugin
